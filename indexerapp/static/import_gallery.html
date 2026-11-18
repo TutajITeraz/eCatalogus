@@ -1,45 +1,59 @@
-<!-- Import gallery UI inspired by importer.html and using select2 + drag & drop + lightgallery -->
- 
+
 <script src="/static/js/lib/lightgallery/js/lightgallery.min.js"></script>
 <script src="/static/js/lib/lightgallery/plugins/lg-thumbnail.min.js"></script>
 <script src="/static/js/lib/lightgallery/plugins/lg-zoom.min.js"></script>
-<script src="/static/js/import_gallery.js"></script>
+<script src="/static/js/import_gallery.js?v=20261118"></script>
 
-<div x-init="import_gallery_init()" class="px-2">
-    <h1 class="text-2xl caudex-bold">Manuscript gallery importer</h1>
+<div x-init="import_gallery_init()" class="imp">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <style>
+    #image-preview-container { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+    #upload-progress-bar { height: 100%; background: var(--imp-accent); color: #fff; font-size: 0; transition: width .2s; }
+    #progress-container.hidden { display: none; }
+    #lightgallery { width: 100%; height: 600px; border-radius: 8px; overflow: hidden; background: #2a2a2a; }
+    #lightgallery:empty { display: flex; align-items: center; justify-content: center; height: 140px; }
+    #lightgallery:empty::before { content: 'Choose a manuscript to see its images'; color: #ccc; font-size: 14px; }
+</style>
+    <nav class="imp-crumbs"><a href="/static/page.html?p=importer">Data import and tools</a> › Gallery images</nav>
+    <header class="imp-header">
+        <h1 class="caudex-bold">Gallery images</h1>
+        <p class="imp-lead">Upload photographs or scans of a manuscript. They are shown in its gallery and can serve as its
+            digital copy when there is no IIIF manifest.</p>
+    </header>
 
-    <div class="mt-4">
-        <label for="ms_select">Select manuscript</label>
-        <select id="ms_select" class="manuscript_filter" style="width: 100%"></select>
-    </div>
-
-    <div class="mt-4">
-        <div id="drop-area" style="border: 2px dashed #ccc; padding: 20px; text-align:center; cursor: pointer">
-            <p>Drag & drop images here, or click to browse (jpg, png)</p>
-            <input type="file" id="file-input-gallery" accept="image/png,image/jpeg" multiple style="display:none">
+    <section class="imp-card">
+        <h2><span class="imp-step">1</span> Manuscript</h2>
+        <div class="imp-field" style="max-width:560px">
+            <label for="ms_select">Manuscript</label>
+            <select id="ms_select" class="manuscript_filter" style="width:100%"></select>
         </div>
-        <!-- Progress bar -->
-        <div id="progress-container" class="w-full bg-gray-200 rounded-full h-4 mt-4 hidden">
-            <div id="upload-progress-bar" class="bg-blue-600 h-4 leading-none rounded-full text-xs font-medium text-blue-100 text-center p-0.5" style="width: 0%"> 0%</div>
+    </section>
+
+    <section class="imp-card">
+        <h2><span class="imp-step">2</span> Add images</h2>
+        <p class="imp-sub">JPG or PNG. Each upload is stored in file-name order (numbers compared as numbers, so 2.jpg comes
+            before 10.jpg) and appended after the images already in the gallery.</p>
+        <div class="imp-drop" id="drop-area">
+            <strong>Drop images here or click to choose</strong>
+            <span>You can select many files at once.</span>
         </div>
-
-        <!-- Preview container -->
-        <div id="image-preview-container" class="mt-4 flex flex-wrap gap-1"></div>
-        <p id="selection-count" class="mt-1 text-sm text-gray-600"></p>
-
-        <div class="mt-2 flex gap-2 flex-wrap">
-            <button id="upload-btn" class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-5">Upload selected images</button>
-            <button id="delete-selected-btn" class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-5">Delete selected image</button>
-            <button id="delete-all-btn" class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-5">Delete all images for manuscript</button>
+        <input type="file" id="file-input-gallery" accept="image/png,image/jpeg" multiple class="imp-hidden">
+        <div id="image-preview-container"></div>
+        <p id="selection-count" class="imp-muted"></p>
+        <div id="progress-container" class="imp-progress hidden"><div id="upload-progress-bar" style="width:0%">0%</div></div>
+        <div class="imp-actions">
+            <button id="upload-btn" class="imp-btn">Upload selected images</button>
         </div>
-    </div>
+    </section>
 
-
-    <div class="mt-6">
-        <h2 class="text-xl font-bold mb-4">Gallery</h2>
-        <!-- LightGallery inline container -->
-        <div id="lightgallery" style="width: 100%; height: 600px; padding-bottom: 2px;"></div>
-    </div>
-
-    <p id="gallery-status" class="mt-2"></p>
+    <section class="imp-card">
+        <h2><span class="imp-step">3</span> Gallery</h2>
+        <p class="imp-sub">The images already stored for this manuscript. “Delete current image” removes the one shown in the viewer.</p>
+        <div id="lightgallery"></div>
+        <p id="gallery-status" class="imp-muted" style="margin-top:8px"></p>
+        <div class="imp-actions">
+            <button id="delete-selected-btn" class="imp-btn danger">Delete current image</button>
+            <button id="delete-all-btn" class="imp-btn danger">Delete all images of this manuscript…</button>
+        </div>
+    </section>
 </div>

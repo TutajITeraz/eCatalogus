@@ -288,6 +288,8 @@ urlpatterns = [
 
     
 
+    path('import/spec/', views.ImportSpecView.as_view(), name='import_spec'),
+    path('import/template/<str:table>/', views.ImportTemplateView.as_view(), name='import_template'),
     path('content_import/', views.ContentImportView.as_view(), name='content_import'),
     path('manuscripts_import/', views.ManuscriptsImportView.as_view(), name='manuscripts_import'),
     path('bibliography_import/', views.BibliographyImportView.as_view(), name='bibliography_import'),
@@ -330,6 +332,7 @@ urlpatterns = [
     path('captcha/', include('captcha.urls')),
     path('improve_our_data/', views.ImproveOurDataFormView.as_view(), name='improve_our_data_form'),
     path('ms-gallery/', views.MSGalleryView.as_view(), name='ms_gallery'),
+    path('digital-pages/', views.DigitalPageAssignView.as_view(), name='digital_pages'),
 ]
 
 #if settings.DEBUG:

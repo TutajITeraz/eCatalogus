@@ -22,15 +22,30 @@
             .replaceAll("'", '&#39;');
     }
 
+    async function readJson(response) {
+        const text = await response.text();
+        try {
+            return JSON.parse(text);
+        } catch (error) {
+            if (response.redirected || /<form[^>]+login/i.test(text)) {
+                throw new Error('Your session has no access to the admin - log in as a staff user and reload the page.');
+            }
+            throw new Error(`Unexpected reply from the server (HTTP ${response.status}).`);
+        }
+    }
+
     function iconSvg(paths) {
         return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${paths}</svg>`;
     }
 
-    document.addEventListener('DOMContentLoaded', function () {
+    // Runs on the admin page (on DOMContentLoaded) and on the Data import page
+    // (/static/page.html?p=zotero_importer, which calls zotero_importer_init()).
+    function initZoteroImporter() {
         const shell = document.getElementById('zotero-importer-shell');
-        if (!shell) {
+        if (!shell || shell.dataset.initialised === 'true') {
             return;
         }
+        shell.dataset.initialised = 'true';
 
         const treeUrl = shell.dataset.treeUrl;
         const importUrl = shell.dataset.importUrl;
@@ -338,7 +353,7 @@
                 },
                 credentials: 'same-origin',
             });
-            const payload = await response.json();
+            const payload = await readJson(response);
             if (!response.ok) {
                 throw new Error(payload.error || 'Failed to load collection items.');
             }
@@ -429,7 +444,7 @@
                 },
                 credentials: 'same-origin',
             });
-            const payload = await response.json();
+            const payload = await readJson(response);
             if (!response.ok) {
                 throw new Error(payload.error || 'Failed to load Zotero nodes.');
             }
@@ -574,7 +589,7 @@
                         selected_items: queuedItems,
                     }),
                 });
-                const payload = await response.json();
+                const payload = await readJson(response);
                 if (!response.ok) {
                     throw new Error(payload.error || 'Import failed.');
                 }
@@ -610,5 +625,8 @@
         initializeManuscriptSelect();
         updateSelectedItemsView();
         renderRoot();
-    });
+    }
+
+    window.zotero_importer_init = initZoteroImporter;
+    document.addEventListener('DOMContentLoaded', initZoteroImporter);
 })();

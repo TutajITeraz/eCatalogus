@@ -1,0 +1,90 @@
+
+<script src="/static/js/bibliography_zotero_importer.js?v=20261118"></script>
+
+<div x-init="zotero_importer_init()" class="imp">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <style>
+    /* tree and queue of the Zotero importer (bibliography_zotero_importer.js builds these elements) */
+    #zotero-importer-shell .zotero-tree { list-style: none; margin: 0; padding-left: 18px; }
+    #zotero-tree-root > .zotero-tree { padding-left: 0; }
+    #zotero-importer-shell .zotero-tree-row { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; }
+    #zotero-importer-shell .zotero-tree-content { flex: 1; min-width: 0; }
+    #zotero-importer-shell .zotero-item-label { display: flex; align-items: flex-start; gap: 10px; margin: 0; cursor: pointer; }
+    #zotero-importer-shell .zotero-item-details { flex: 1; min-width: 0; }
+    #zotero-importer-shell .zotero-node-checkbox { width: 16px; height: 16px; margin-top: 6px; accent-color: var(--imp-accent); cursor: pointer; flex: none; }
+    #zotero-importer-shell .zotero-item-icon {
+        display: inline-flex; align-items: center; justify-content: center; flex: none;
+        width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--imp-border);
+        background: var(--imp-accent-soft); color: var(--imp-accent);
+    }
+    #zotero-importer-shell .zotero-item-icon svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    #zotero-importer-shell .zotero-tree-toggle {
+        flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--imp-border);
+        background: #fff; color: var(--imp-accent); cursor: pointer; font-size: 12px; line-height: 1;
+    }
+    #zotero-importer-shell .zotero-tree-toggle[disabled] { opacity: .4; cursor: default; }
+    #zotero-importer-shell .zotero-tree-meta { font-size: 12.5px; color: var(--imp-muted); }
+    #zotero-importer-shell .zotero-loading, #zotero-importer-shell .zotero-inline-spinner { color: var(--imp-muted); font-size: 13px; }
+    #zotero-importer-shell .zotero-main-spinner::before, #zotero-importer-shell .zotero-inline-spinner::before {
+        content: ''; display: inline-block; width: 13px; height: 13px; margin-right: 8px; vertical-align: -2px;
+        border: 2px solid #d8c8ba; border-top-color: var(--imp-accent); border-radius: 50%; animation: imp-spin .8s linear infinite;
+    }
+    #zotero-importer-shell .zotero-selected-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 440px; overflow: auto; }
+    #zotero-importer-shell .zotero-selected-list li { padding: 8px 10px; border: 1px solid var(--imp-border); border-radius: 8px; background: #fff; font-size: 14px; }
+    #zotero-importer-shell .zotero-feedback { border-radius: 8px; padding: 10px 14px; margin-top: 12px; font-size: 14px; border: 1px solid; }
+    #zotero-importer-shell .zotero-feedback.info { background: var(--imp-info-soft); border-color: #c3d2e1; color: var(--imp-info); }
+    #zotero-importer-shell .zotero-feedback.success { background: var(--imp-ok-soft); border-color: #b6d8bd; color: var(--imp-ok); }
+    #zotero-importer-shell .zotero-feedback.error { background: var(--imp-danger-soft); border-color: #e3b5b0; color: var(--imp-danger); }
+    #zotero-importer-shell .zotero-panels { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, .8fr); gap: 16px; align-items: start; }
+    @media (max-width: 960px) { #zotero-importer-shell .zotero-panels { grid-template-columns: minmax(0, 1fr); } }
+    #zotero-tree-root { max-height: 620px; overflow: auto; }
+</style>
+    <nav class="imp-crumbs"><a href="/static/page.html?p=importer">Data import and tools</a> › Zotero bibliography</nav>
+    <header class="imp-header">
+        <h1 class="caudex-bold">Zotero bibliography</h1>
+        <p class="imp-lead">Pick items from the project's Zotero library and attach them to a manuscript. Missing bibliography
+            entries are created, empty fields of existing ones are filled in, and links that already exist are left alone.
+            Needs a staff account.</p>
+    </header>
+
+    <div id="zotero-importer-shell"
+         data-tree-url="/admin/indexerapp/bibliography/zotero-importer/tree/"
+         data-import-url="/admin/indexerapp/bibliography/zotero-importer/import/"
+         data-collection-items-url="/admin/indexerapp/bibliography/zotero-importer/collection-items/"
+         data-csrf-token="NOTPROVIDED"
+         data-config-ready="true">
+
+        <section class="imp-card">
+            <h2><span class="imp-step">1</span> Manuscript</h2>
+            <div class="imp-field" style="max-width:560px">
+                <label for="zotero-manuscript-select">The items are linked to this manuscript</label>
+                <select id="zotero-manuscript-select" data-autocomplete-url="/manuscripts-autocomplete/" style="width:100%">
+                    <option value="">Select manuscript</option>
+                </select>
+            </div>
+        </section>
+
+        <div class="zotero-panels">
+            <section class="imp-card">
+                <h2><span class="imp-step">2</span> Choose items</h2>
+                <p class="imp-sub">Collections open when you expand them. Ticking a collection selects every item in it.</p>
+                <div class="imp-actions" style="margin:0 0 10px">
+                    <button type="button" class="imp-btn secondary small" id="zotero-reload-tree">Reload the library</button>
+                </div>
+                <div id="zotero-tree-status" class="zotero-loading"></div>
+                <div id="zotero-tree-root"></div>
+            </section>
+
+            <section class="imp-card">
+                <h2><span class="imp-step">3</span> Import</h2>
+                <p class="imp-sub">Check the selection, then import it.</p>
+                <ul id="zotero-selected-items" class="zotero-selected-list"></ul>
+                <div class="imp-actions">
+                    <button type="button" class="imp-btn" id="zotero-import-selected">Import selected items</button>
+                    <button type="button" class="imp-btn secondary" id="zotero-clear-selection">Clear selection</button>
+                </div>
+                <div id="zotero-feedback" class="zotero-feedback info" style="display:none"></div>
+            </section>
+        </div>
+    </div>
+</div>

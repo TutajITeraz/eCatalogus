@@ -232,21 +232,8 @@ content_init = function()
                     "data": "where",
                     "title": "Where in MS",
                     "render": function (data, type, row, meta) {
-                        //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-                        //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
-                        let fromText = row.where_in_ms_from;
-                        let toText = row.where_in_ms_to;
-
-                        //if(fromIndex)
-                        fromText = '<b><a  onclick="goToCanvasByLabel(\'' + row.where_in_ms_from + '\')">' + row.where_in_ms_from + '</a></b>';
-
-                        //if(toIndex)
-                        toText = '<b><a  onclick="goToCanvasByLabel(\'' + row.where_in_ms_to + '\')">' + row.where_in_ms_to + '</a></b>';
-
-                        if (row.where_in_ms_from == row.where_in_ms_to || row.where_in_ms_to == '-')
-                            return fromText;
-                        return fromText + ' - ' + toText;
+                        return whereInMsLinks(row);
                     },
                     "width": "10%" 
                 },
@@ -366,6 +353,7 @@ content_init = function()
                 { "data": "authors", "title": "Authors", "visible": false },
                 { "data": "data_contributor", "title": "Data contributor", "visible": false },
                 { data: "comments", title: "comments", width: "30%" },
+                { data: "digital_page_number", title: "digital page number", visible: false },
                 // Add more columns as needed
             ],
             "order": [

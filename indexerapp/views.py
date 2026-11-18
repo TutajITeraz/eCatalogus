@@ -507,7 +507,7 @@ class MSGalleryView(EditorRequiredForWriteMixin, View):
         except Http404:
             return JsonResponse({'error': 'Invalid manuscript selector'}, status=404)
 
-        images_qs = ms.images.all()
+        images_qs = ms.images.all().order_by('id')
         host = request.build_absolute_uri('/')[:-1]
         result = []
         for img in images_qs:
@@ -607,6 +607,104 @@ class MSGalleryView(EditorRequiredForWriteMixin, View):
             img.delete()
 
         return JsonResponse({'status': 'deleted_all', 'deleted_ids': deleted})
+
+class DigitalPageAssignView(EditorRequiredMixin, View):
+    """Backend of the "Digital page number assign" tool (``/static/page.html?p=digital_pages``).
+
+    GET ``?overview=1``          -> every manuscript that has rows with a "where in MS" reference
+    GET ``?manuscript_uuid=...`` -> manuscript, its viewer and all rows of the per-page tables
+    POST JSON ``{"action": "simulate" | "apply" | "restore", "manuscript_uuid": ..., ...}``
+
+    ``simulate`` and ``apply`` run the same computation (:mod:`indexerapp.digital_pages`),
+    so what the preview shows is exactly what gets written.
+    """
+
+    required_permissions = ('change_content',)
+
+    def get(self, request, *args, **kwargs):
+        from . import digital_pages as dp
+
+        if request.GET.get('overview'):
+            manuscripts = Manuscripts.objects.all().order_by('name', 'id')
+            return JsonResponse({'manuscripts': dp.manuscripts_overview(manuscripts)})
+
+        try:
+            ms = _resolve_manuscript(request.GET, 'manuscript_uuid', 'ms_uuid')
+        except Http404:
+            return JsonResponse({'error': 'Invalid manuscript selector'}, status=404)
+
+        rows = dp.manuscript_rows(ms)
+        host = request.build_absolute_uri('/')[:-1]
+        images = [
+            {
+                'name': img.name,
+                'image_url': host + img.image.url if img.image else None,
+                'thumbnail_url': host + img.thumbnail.url if img.thumbnail else None,
+            }
+            for img in ms.images.all()
+        ]
+        return JsonResponse({
+            'manuscript': {
+                'uuid': str(ms.uuid),
+                'id': ms.pk,
+                'name': ms.name,
+                'rism_id': ms.rism_id,
+                'foliation_or_pagination': ms.foliation_or_pagination,
+                'iiif_manifest_url': ms.iiif_manifest_url if ms.iiif_manifest_url not in (None, '', '-') else None,
+                'pdf_url': ms.pdf_url if ms.pdf_url not in (None, '', '-') else None,
+                'image_url': host + ms.image.url if ms.image else None,
+                'viewer': dp.viewer_type(ms),
+            },
+            'detected_mode': dp.detect_mode(ms.foliation_or_pagination, [r['where_from'] for r in rows]),
+            'tables': {key: label for key, (_model, label) in dp.TABLES.items()},
+            'images': images,
+            'rows': rows,
+        })
+
+    def post(self, request, *args, **kwargs):
+        from . import digital_pages as dp
+
+        try:
+            payload = json.loads(request.body.decode('utf-8') or '{}')
+        except (ValueError, UnicodeDecodeError):
+            return JsonResponse({'error': 'Invalid JSON body'}, status=400)
+
+        try:
+            ms = _resolve_manuscript(payload, 'manuscript_uuid', 'ms_uuid')
+        except Http404:
+            return JsonResponse({'error': 'Invalid manuscript selector'}, status=404)
+
+        action = payload.get('action', 'simulate')
+        if action == 'restore':
+            restored, skipped = dp.restore(ms, payload.get('previous') or [])
+            return JsonResponse({'status': 'restored', 'restored': restored, 'skipped': skipped})
+
+        mode = payload.get('mode')
+        if mode not in (dp.MODE_FOLIATION, dp.MODE_PAGINATION):
+            return JsonResponse({'error': 'mode must be "foliation" or "pagination"'}, status=400)
+        tables = [t for t in (payload.get('tables') or []) if t in dp.TABLES]
+        if not tables:
+            return JsonResponse({'error': 'Select at least one table'}, status=400)
+        try:
+            max_dpn = int(payload['max_dpn']) if payload.get('max_dpn') else None
+        except (TypeError, ValueError):
+            max_dpn = None
+        kwargs = dict(anchors=payload.get('anchors') or [], mode=mode, tables=tables,
+                      overwrite=bool(payload.get('overwrite')), max_dpn=max_dpn)
+
+        try:
+            if action == 'apply':
+                if not payload.get('confirm'):
+                    return JsonResponse({'error': 'confirm=true is required to write'}, status=400)
+                rows, summary, previous = dp.apply(ms, **kwargs)
+                return JsonResponse({'status': 'applied', 'summary': summary, 'rows': rows,
+                                     'written': len(previous), 'previous': previous})
+            rows, summary = dp.simulate(ms, **kwargs)
+        except dp.AnchorError as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
+        return JsonResponse({'status': 'simulated', 'summary': summary, 'rows': rows,
+                             'to_write': sum(1 for r in rows if r['write'])})
+
 
 class GlobalNumberFilter(GlobalFilter, filters.NumberFilter):
     pass
@@ -2883,944 +2981,118 @@ class PlacesCountriesAutocomplete(autocomplete.Select2QuerySetView):
 
         return '-'
 
-class ContentImportView(EditorRequiredMixin, View):
+class _CsvImportView(View):
+    """POST endpoint of one table of the Data import page.
+
+    Body: ``{"rows": [...], "manuscript_uuid": ..., "contributor": ...,
+    "use_uuids": bool, "dry_run": bool}``.  A bare list of rows (the format
+    used before) is still accepted.  The parsing itself lives in
+    :mod:`indexerapp.csv_import`.
+    """
+
+    table = None
+
+    def post(self, request, *args, **kwargs):
+        from . import csv_import
+
+        spec = csv_import.TABLES[self.table]
+        try:
+            payload = json.loads(request.body.decode('utf-8') or 'null')
+        except (ValueError, UnicodeDecodeError):
+            return JsonResponse({'info': 'error: the request body is not valid JSON'}, status=200)
+
+        options = payload if isinstance(payload, dict) else {}
+        rows = options.get('rows') if isinstance(payload, dict) else payload
+
+        try:
+            result = csv_import.run_import(
+                spec,
+                rows,
+                manuscript_selector=options.get('manuscript_uuid'),
+                contributor_selector=options.get('contributor'),
+                use_uuids=bool(options.get('use_uuids')),
+                dry_run=bool(options.get('dry_run')),
+            )
+        except csv_import.ImportFailed as exc:
+            return JsonResponse({'info': f'error: {exc.errors[0]}', 'errors': exc.errors}, status=200)
+        except Exception as exc:  # unexpected - still answer in the format the page understands
+            return JsonResponse({'info': f'error: {exc}', 'errors': [str(exc)]}, status=200)
+
+        return JsonResponse({'info': 'success', 'dry_run': bool(options.get('dry_run')), **result}, status=200)
+
+
+class ContentImportView(EditorRequiredMixin, _CsvImportView):
+    table = 'Content'
     required_permissions = ('add_content',)
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            if not isinstance(data, list):
-                return JsonResponse({'info': 'error: Expected a list of dictionaries in request body'}, status=200)
 
-            import_result = self.import_content(data)
-
-            return import_result
-                #return JsonResponse({'info': 'success'}, status=200)
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-    def check_foreign_key_existence(self, table_name, foreign_key_value):
-        # Sprawdź, czy wartość foreign_key_value istnieje w tabeli o nazwie table_name
-        # W tym przykładzie zakładamy, że table_name to nazwa modelu Django
-        try:
-            model = globals()[table_name.capitalize()]  # Pobierz model na podstawie nazwy
-            return model.objects.filter(pk=foreign_key_value).exists()  # Sprawdź istnienie rekordu z danym kluczem głównym
-        except KeyError:
-            # Obsłuż wyjątek, jeśli nie można odnaleźć modelu o danej nazwie
-            return False
-
-    def resolve_manuscript(self, row):
-        manuscript_uuid = row.get('manuscript_uuid')
-        if manuscript_uuid:
-            return _resolve_object_by_uuid_or_pk(Manuscripts, manuscript_uuid)
-        raise Http404('manuscript_uuid is required')
-
-    def resolve_related_uuid(self, model, raw_value):
-        return _resolve_related_uuid_or_pk(model, raw_value)
-
-    def import_content(self, data):
-
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                try:
-                    manuscript = self.resolve_manuscript(row)
-                except Http404:
-                    selector = row.get('manuscript_uuid') or row.get('manuscript_id')
-                    return JsonResponse({'info': f'error: could not resolve manuscript selector "{selector}"'}, status=200)
-
-                # Convert names to IDs
-                new_liturgical_genre_id = None
-                if 'liturgical_genre_id' in row:
-                    new_liturgical_genre_id = self.get_id_by_name('LiturgicalGenres', row.get('liturgical_genre_id'), 'title')
-                
-                new_music_notation_id = None
-                if 'music_notation_id' in row and row.get('music_notation_id') is not None:
-                    # Get the music_notation_name ID from MusicNotationNames
-                    music_notation_name_id = self.get_id_by_name('MusicNotationNames', row.get('music_notation_id'), 'name')
-                    if music_notation_name_id is None:
-                        return JsonResponse({'info': f'error: could not find value "{row.get("music_notation_id")}" in table MusicNotationNames'}, status=200)
-                    
-                    # Create a new ManuscriptMusicNotations entry
-                    try:
-                        manuscript_music_notation = ManuscriptMusicNotations(
-                            manuscript_uuid_id=manuscript.uuid,
-                            music_notation_name_uuid_id=self.resolve_related_uuid(MusicNotationNames, music_notation_name_id),
-                            where_in_ms_from=row.get('where_in_ms_from') or "",
-                            where_in_ms_to=row.get('where_in_ms_to') or "",
-                            digital_page_number=row.get('digital_page_number'),
-                            sequence_in_ms=row.get('sequence_in_ms') or 0,
-                            dating_uuid=None,
-                            original=None,
-                            on_lines=None,
-                            music_custos=None,
-                            number_of_lines=None,
-                            comment=None,
-                            data_contributor_uuid_id=self.resolve_related_uuid(Contributors, row.get('contributor_id'))
-                        )
-                        manuscript_music_notation.save()
-                        new_music_notation_id = manuscript_music_notation.id
-                    except Exception as e:
-                        return JsonResponse({'info': f'error: could not create ManuscriptMusicNotations entry for "{row.get("music_notation_id")}": {str(e)}'}, status=200)
-
-                new_function_id = None
-                if 'function_id' in row:
-                    new_function_id = self.get_id_by_name('ContentFunctions', row.get('function_id'))
-                
-                new_subfunction_id = None
-                if 'subfunction_id' in row:
-                    new_subfunction_id = self.get_id_by_name('ContentFunctions', row.get('subfunction_id'))
-                
-                new_section_id = None
-                if 'section_id' in row:
-                    new_section_id = self.get_id_by_name('Sections', row.get('section_id'))
-                
-                new_subsection_id = None
-                if 'subsection_id' in row:
-                    new_subsection_id = self.get_id_by_name('Sections', row.get('subsection_id'))
-
-                new_layer = None
-                if 'layer' in row:
-                    new_layer = self.get_id_by_name('Layer', row.get('layer'), 'short_name')
-
-                new_mass_hour = None
-                if 'mass_hour' in row:
-                    new_mass_hour = self.get_id_by_name('MassHour', row.get('mass_hour'), 'short_name')
-
-                new_genre = None
-                if 'genre' in row:
-                    new_genre = self.get_id_by_name('Genre', row.get('genre'), 'short_name')
-
-                new_season_month = None
-                if 'season_month' in row:
-                    new_season_month = self.get_id_by_name('SeasonMonth', row.get('season_month'), 'short_name')
-
-                new_week = None
-                if 'week' in row:
-                    new_week = self.get_id_by_name('Week', row.get('week'), 'short_name')
-
-                new_day = None
-                if 'day' in row:
-                    new_day = self.get_id_by_name('Day', row.get('day'), 'short_name')
-
-                new_proper_texts = None
-                if 'proper_texts' in row and row.get('proper_texts') is not None:
-                    value = str(row.get('proper_texts')).lower()
-                    if value in ['1', 'true']:
-                        new_proper_texts = True
-                    elif value in ['0', 'false']:
-                        new_proper_texts = False
-                    # Empty string or other values result in None (null)
-
-                new_edition_index = None
-                if 'edition_index' in row and row.get('edition_index') :
-                    #print(row.get('edition_index'))
-                    parts = row.get('edition_index').split(" c.")
-                    if len(parts) < 2:
-                        return JsonResponse({'info': f'error: edition_index "{row.get("edition_index")}" is invalid'}, status=200)
-                    bibliography_shortname= parts[0]
-                    feast_rubric_sequence= parts[1]
-                    new_edition_index = self.get_edition_content_id_by_fields('EditionContent', bibliography_shortname, feast_rubric_sequence)
-                
-                if new_liturgical_genre_id == None and row.get('liturgical_genre_id') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('liturgical_genre_id')+'" in table LiturgicalGenres'}, status=200)
-                if new_music_notation_id == None and row.get('music_notation_id') != None :
-                    return JsonResponse({'info': 'error: could not create ManuscriptMusicNotations entry for "'+row.get('music_notation_id')+'" in table ManuscriptMusicNotations'}, status=200)
-                if new_function_id == None and row.get('function_id')  != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('function_id') +'" in table ContentFunctions'}, status=200)
-                if new_subfunction_id == None and row.get('subfunction_id')  != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('subfunction_id') +'" in table ContentFunctions'}, status=200)
-                if new_section_id == None and row.get('section_id')  != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('section_id') +'" in table Sections'}, status=200)
-                if new_subsection_id == None and row.get('subsection_id')  != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('subsection_id') +'" in table Sections'}, status=200)
-                if new_layer == None and row.get('layer') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('layer')+'" in table Layer'}, status=200)
-                if new_mass_hour == None and row.get('mass_hour') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('mass_hour')+'" in table MassHour'}, status=200)
-                if new_genre == None and row.get('genre') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('genre')+'" in table Genre'}, status=200)
-                if new_season_month == None and row.get('season_month') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('season_month')+'" in table SeasonMonth'}, status=200)
-                if new_week == None and row.get('week') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('week')+'" in table Week'}, status=200)
-                if new_day == None and row.get('day') != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('day')+'" in table Day'}, status=200)
-                if new_edition_index == None and row.get('edition_index')  != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row.get('edition_index') +'" in table EditionContent'}, status=200)
-
-
-
-                row['liturgical_genre_id'] = new_liturgical_genre_id 
-                row['music_notation_id'] = new_music_notation_id
-                row['function_id'] = new_function_id
-                row['subfunction_id'] = new_subfunction_id 
-                row['section_id'] = new_section_id
-                row['subsection_id'] = new_subsection_id
-                row['layer'] = new_layer
-                row['mass_hour'] = new_mass_hour
-                row['genre'] = new_genre
-                row['season_month'] = new_season_month
-                row['week'] = new_week
-                row['day'] = new_day
-                row['proper_texts'] = new_proper_texts
-                row['edition_index'] = new_edition_index
-
-
-                    # Sprawdź, czy wartość klucza obcego 'formula_id' jest poprawna
-                if 'formula_id' in row and isinstance(row['formula_id'], (int, str)) and row['formula_id']:
-                    formula_id = row['formula_id']
-                    if not self.check_foreign_key_existence('formulas', formula_id):
-                        return JsonResponse({'info': f'error: could not find value "{formula_id}" in table formulas'}, status=200)
-
-
-                content = Content(
-                    manuscript_uuid_id=manuscript.uuid,
-                    formula_uuid_id=self.resolve_related_uuid(Formulas, row.get('formula_id')),
-                    rubric_uuid_id=self.resolve_related_uuid(RiteNames, row.get('rubric_id')),
-                    rubric_name_from_ms=row.get('rubric_name_from_ms'),
-                    subrubric_name_from_ms=row.get('subrubric_name_from_ms'),
-                    rubric_sequence=row.get('rubric_sequence_in_the_MS'),
-                    formula_text=row.get('formula_text_from_ms'),
-                    sequence_in_ms=row.get('sequence_in_ms'),
-                    where_in_ms_from=row.get('where_in_ms_from'),
-                    where_in_ms_to=row.get('where_in_ms_to'),
-                    digital_page_number=row.get('digital_page_number'),
-                    original_or_added=row.get('original_or_added'),
-                    liturgical_genre_uuid_id=self.resolve_related_uuid(LiturgicalGenres, row.get('liturgical_genre_id')),
-                    quire_uuid_id=self.resolve_related_uuid(Quires, row.get('quire_id')),
-                    section_uuid_id=self.resolve_related_uuid(Sections, row.get('section_id')),
-                    subsection_uuid_id=self.resolve_related_uuid(Sections, row.get('subsection_id')),
-                    music_notation_uuid_id=self.resolve_related_uuid(ManuscriptMusicNotations, row.get('music_notation_id')),
-                    function_uuid_id=self.resolve_related_uuid(ContentFunctions, row.get('function_id')),
-                    subfunction_uuid_id=self.resolve_related_uuid(ContentFunctions, row.get('subfunction_id')),
-                    biblical_reference=row.get('biblical_reference'),
-                    reference_to_other_items=row.get('reference_to_other_items'),
-                    similarity_by_user=row.get('similarity_by_user'),
-                    #entry_date=row.get('entry_date'),
-                    edition_index_uuid_id=self.resolve_related_uuid(EditionContent, row.get('edition_index')),
-                    edition_subindex=row.get('edition_subindex'),
-                    comments=row.get('comments'),
-
-                    layer_uuid_id=self.resolve_related_uuid(Layer, row.get('layer')),
-                    mass_hour_uuid_id=self.resolve_related_uuid(MassHour, row.get('mass_hour')),
-                    genre_uuid_id=self.resolve_related_uuid(Genre, row.get('genre')),
-                    season_month_uuid_id=self.resolve_related_uuid(SeasonMonth, row.get('season_month')),
-                    week_uuid_id=self.resolve_related_uuid(Week, row.get('week')),
-                    day_uuid_id=self.resolve_related_uuid(Day, row.get('day')),
-                    proper_texts=row.get('proper_texts'),
-
-
-                    # Add more fields as needed
-                )
-
-                # Print AutoField values for inspection
-                #auto_field_values = {field.attname: getattr(content, field.attname) for field in content._meta.fields if isinstance(field, (models.AutoField, models.BigAutoField))}
-                #print(f"AutoField values: {auto_field_values}")
-
-                #content.authors.set(row.get('authors', []))
-                content.data_contributor_uuid_id = self.resolve_related_uuid(Contributors, row.get('contributor_id'))
-
-                #content.save()
-                content_list.append(content)
-
-            ##
-
-            try:
-                for content in content_list:
-                    content.save()
-            except Exception as e:
-                failing_row_index = content_list.index(content) if content in content_list else -1
-                if failing_row_index >= 0:
-                    failing_row = data[failing_row_index]
-                else:
-                    failing_row = {}  # Fallback
-                return JsonResponse({'info': f'error: could not find value to create foreign key in row {failing_row_index + 1}. ERROR: {str(e)}'}, status=200)
-
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-    def get_edition_content_id_by_fields(self, model_name, bibliography_shortname, feast_rubric_sequence):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(bibliography__shortname__iexact=bibliography_shortname, feast_rubric_sequence=feast_rubric_sequence).first()
-        return obj.id if obj else None
-
-class ManuscriptsImportView(EditorRequiredMixin, View):
+class ManuscriptsImportView(EditorRequiredMixin, _CsvImportView):
+    table = 'Manuscripts'
     required_permissions = ('add_manuscripts',)
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
 
-            return import_result
-            #return JsonResponse({'info': 'success'}, status=200)
-        except Exception as e:
-            return JsonResponse({'info': f'exception: {str(e)}'}, status=200)
-
-    def import_data(self, data):
-
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                new_dating = self.get_id_by_name('TimeReference', row.get('dating'), 'time_description')
-                if new_dating == None and row['dating'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['dating']+'" in table TimeReference'}, status=200)
-                row['dating'] = new_dating 
-
-                #print('contemporary repository place in row:')
-                #print(row['contemporary_repository_place'])
-
-                                
-
-                if row['contemporary_repository_place']:
-                    new_contemporary_repository_place = self.get_id_by_name('Places', row.get('contemporary_repository_place'), 'repository_today_local_language')
-                    if new_contemporary_repository_place == None and row['contemporary_repository_place'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['contemporary_repository_place']+'" in table Places'}, status=200)
-                    row['contemporary_repository_place'] = new_contemporary_repository_place 
-
-                #print('contemporary repository place in row:')
-                #print(row['contemporary_repository_place'])                
-
-                #print('place_of_origin in row:')
-                #print(row['place_of_origin'])   
-
-                if row['place_of_origin']:
-                    new_place_of_origin = self.get_id_by_name('Places', row.get('place_of_origin'), 'repository_today_eng')
-                    if new_place_of_origin == None and row['place_of_origin'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['place_of_origin']+'" in table Places'}, status=200)
-                    row['place_of_origin'] = new_place_of_origin 
-                
-                #print('place_of_origin in row:')
-                #print(row['place_of_origin'])   
-
-                if row['main_script']:
-                    new_main_script = self.get_id_by_name('ScriptNames', row.get('main_script'), 'name')
-                    if new_main_script == None and row['main_script'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['main_script']+'" in table ScriptNames'}, status=200)
-                    row['main_script'] = new_main_script 
-                    
-                if row['binding_date']:
-                    new_binding_date = self.get_id_by_name('TimeReference', row.get('binding_date'), 'time_description')
-                    if new_binding_date == None and row['binding_date'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['binding_date']+'" in table TimeReference'}, status=200)
-                    row['binding_date'] = new_binding_date 
-
-                if row['binding_place']:
-                    new_binding_place = self.get_id_by_name('Places', row.get('binding_place'), 'repository_today_eng')
-                    if new_binding_place == None and row['binding_place'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['binding_place']+'" in table Places'}, status=200)
-                    row['binding_place'] = new_binding_place 
-
-                if row.get('decorated') == 'yes' :
-                    row['decorated']=True
-                elif row.get('decorated') == 'no' :
-                    row['decorated']=False
-                elif row.get('decorated') == None :
-                    row['decorated']=None
-                else:
-                    return JsonResponse({'info': 'error: "decorated" can be only "yes", "no" or empty' }, status=200)
-
-                if row.get('music_notation') == 'yes' :
-                    row['music_notation']=True
-                elif row.get('music_notation') == 'no' :
-                    row['music_notation']=False
-                elif row.get('music_notation') == None :
-                    row['music_notation']=None
-                else:
-                    return JsonResponse({'info': 'error: "music_notation" can be only "yes", "no" or empty' }, status=200)
-
-                if row.get('display_as_main') == 'yes' :
-                    row['display_as_main']=True
-                elif row.get('display_as_main') == 'no' :
-                    row['display_as_main']=False
-                elif row.get('display_as_main') == None :
-                    row['display_as_main']=None
-                else:
-                    return JsonResponse({'info': 'error: "display_as_main" can be only "yes", "no" or empty' }, status=200)
+class BibliographyImportView(EditorRequiredMixin, _CsvImportView):
+    table = 'Bibliography'
+    required_permissions = ('add_bibliography',)
 
 
-
-                content = Manuscripts(
-                    id = row.get('id'),
-                    name = row.get('name'),
-                    rism_id = row.get('rism_id'),
-                    foreign_id = row.get('foreign_id'),
-                    contemporary_repository_place_id = row.get('contemporary_repository_place'),
-                    shelf_mark = row.get('shelf_mark'),
-                    liturgical_genre_comment = row.get('liturgical_genre_comment'),
-                    common_name = row.get('common_name'),
-                    dating_id = row.get('dating'),
-                    dating_comment = row.get('dating_comment'),
-                    place_of_origin_id = row.get('place_of_origin'),
-                    place_of_origin_comment = row.get('place_of_origin_comment'),
-                    main_script_id = row.get('main_script'),
-                    how_many_columns_mostly = row.get('how_many_columns_mostly'),
-                    lines_per_page_usually =  row.get('lines_per_page_usually'),
-                    how_many_quires = row.get('how_many_quires'),
-                    quires_comment = row.get('quires_comment'),
-                    foliation_or_pagination = row.get('foliation_or_pagination'),
-                    decorated = row.get('decorated'),
-                    decoration_comments = row.get('decoration_comments'),
-                    music_notation = row.get('music_notation'),
-                    music_notation_comments = row.get('music_notation_comments'),
-                    binding_date_id = row.get('binding_date'),
-                    binding_place_id =  row.get('binding_place'),
-                    links = row.get('links'),
-                    iiif_manifest_url = row.get('iiif_manifest_url'),
-
-                    form_of_an_item = row.get('form_of_an_item'),
-                    connected_ms = row.get('connected_ms'),
-                    where_in_connected_ms = row.get('where_in_connected_ms'),
-                    general_comment = row.get('general_comment'),
-                    additional_url = row.get('additional_url'),
-                    display_as_main = row.get('display_as_main'),
-
-                    image =  row.get('image'),
-
-                    data_contributor_id =  row.get('contributor_id'),
-                        
-                )
-
-                # Print AutoField values for inspection
-                #auto_field_values = {field.attname: getattr(content, field.attname) for field in content._meta.fields if isinstance(field, (models.AutoField, models.BigAutoField))}
-                #print(f"AutoField values: {auto_field_values}")
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
+class CllaImportView(EditorRequiredMixin, _CsvImportView):
+    table = 'Clla'
+    required_permissions = ('add_clla',)
 
 
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-
-class TimeReferenceImportView(EditorRequiredMixin, MainMasterOnlyMixin, View):
+class TimeReferenceImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportView):
+    table = 'TimeReference'
     required_permissions = ('add_timereference',)
     main_subject = 'The time reference vocabulary'
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
 
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                #new_liturgical_genre_id = self.get_id_by_name('LiturgicalGenres', row.get('liturgical_genre_id'), 'title')
-                
-                #if new_liturgical_genre_id == None and row['liturgical_genre_id'] != None :
-                #    return JsonResponse({'info': 'error: could not find value "'+row['liturgical_genre_id']+'" in table LiturgicalGenres'}, status=200)
-                
-                #row['liturgical_genre_id'] = new_liturgical_genre_id
-
-                content = TimeReference(
-                    time_description = row.get('time_description'),
-                    century_from = row.get('century_from'),
-                    century_to = row.get('century_to'),
-                    year_from = row.get('year_from'),
-                    year_to = row.get('year_to'),
-                )
-
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-class EditionContentImportView(EditorRequiredMixin, MainMasterOnlyMixin, View):
+class EditionContentImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportView):
+    table = 'EditionContent'
     required_permissions = ('add_editioncontent',)
     main_subject = 'Edition content'
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
 
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                new_rubric_name_standarized = self.get_id_by_name('RiteNames', row.get('rubric_name_standarized'), 'name')
-                
-                if new_rubric_name_standarized == None and row['rubric_name_standarized'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['rubric_name_standarized']+'" in table RiteNames'}, status=200)
-                
-                row['rubric_name_standarized'] = new_rubric_name_standarized 
-
-                new_function = self.get_id_by_name('ContentFunctions', row.get('function'))
-                if new_function == None and row['function'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['function']+'" in table ContentFunctions'}, status=200)
-                row['function'] = new_function
-                
-                new_subfunction = self.get_id_by_name('ContentFunctions', row.get('subfunction'))
-                if new_subfunction == None and row['subfunction'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['subfunction']+'" in table ContentFunctions'}, status=200)
-                row['subfunction'] = new_subfunction 
-
-
-
-                content = EditionContent(
-                    bibliography_id = row.get('bibliography_id'),
-                    formula_id = row.get('formula_id'),
-                    rubric_name_standarized_id = row.get('rubric_name_standarized'),
-                    feast_rubric_sequence = row.get('feast_rubric_sequence'),
-                    subsequence = row.get('subsequence'),
-                    page = row.get('page'),
-                    function_id = row.get('function'),
-                    subfunction_id = row.get('subfunction'),
-                )
-
-
-                #content.authors.set(row.get('authors', []))
-                content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-
-
-class CllaImportView(EditorRequiredMixin, View):
-    required_permissions = ('add_clla',)
-
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                if row.get('dating'):
-                    new_dating = self.get_id_by_name('TimeReference', row.get('dating'), 'time_description')
-                    if new_dating == None and row['dating'] != None :
-                        return JsonResponse({'info': 'error: could not find value "'+row['dating']+'" in table TimeReference'}, status=200)
-                    row['dating'] = new_dating 
-
-                manuscript_uuid = row.get('manuscript_uuid')
-                if not manuscript_uuid:
-                    selector = row.get('manuscript_id')
-                    return JsonResponse({'info': f'error: could not resolve manuscript selector "{selector}"'}, status=200)
-
-                try:
-                    manuscript = _resolve_object_by_uuid_or_pk(Manuscripts, manuscript_uuid)
-                except Http404:
-                    selector = row.get('manuscript_uuid') or row.get('manuscript_id')
-                    return JsonResponse({'info': f'error: could not resolve manuscript selector "{selector}"'}, status=200)
-
-                """
-                new_provenance = 
-                
-                new_provenance = self.get_id_by_name('Places', row.get('provenance'), 'repository_today_eng')
-
-                if new_provenance == None and row['provenance'] != None :
-                    new_provenance = self.get_id_by_name('Places', row.get('provenance'), 'repository_today_eng')
-
-                if new_provenance == None and row['provenance'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['provenance']+'" in table Places'}, status=200)
-                row['provenance'] = new_provenance 
-                """
-
-
-                content = Clla(
-                    manuscript_uuid_id = manuscript.uuid,
-                    clla_no = row.get('clla_no'),
-                    liturgical_genre = row.get('liturgical_genre'),
-                    dating_uuid_id = _resolve_related_uuid_or_pk(TimeReference, row.get('dating')),
-                    dating_comment = row.get('dating_comment'),
-                    provenance = row.get('provenance'),
-                    provenance_comment = row.get('provenance_comment'),
-                    comment = row.get('comment'),
-                )
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-
-class PlacesImportView(EditorRequiredMixin, MainMasterOnlyMixin, View):
+class PlacesImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportView):
+    table = 'Places'
     required_permissions = ('add_places',)
     main_subject = 'The places vocabulary'
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
 
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-
-                content = Places(
-                    longitude = row.get('longitude'),
-                    latitude = row.get('latitude'),
-
-                    place_type = row.get('place_type'),
-
-                    country_today_eng = row.get('country_today_eng'),
-                    region_today_eng = row.get('region_today_eng'),
-                    city_today_eng = row.get('city_today_eng'),
-                    repository_today_eng = row.get('repository_today_eng'),
-
-                    country_today_local_language = row.get('country_today_local_language'),
-                    region_today_local_language = row.get('region_today_local_language'),
-                    city_today_local_language = row.get('city_today_local_language'),
-                    repository_today_local_language = row.get('repository_today_local_language'),
-
-                    country_historic_eng = row.get('country_historic_eng'),
-                    region_historic_eng = row.get('region_historic_eng'),
-                    city_historic_eng = row.get('city_historic_eng'),
-                    repository_historic_eng = row.get('repository_historic_eng'),
-
-                    country_historic_local_language = row.get('country_historic_local_language'),
-                    region_historic_local_language = row.get('region_historic_local_language'),
-                    city_historic_local_language = row.get('city_historic_local_language'),
-                    repository_historic_local_language = row.get('repository_historic_local_language'),
-
-                    country_historic_latin = row.get('country_historic_latin'),
-                    region_historic_latin = row.get('region_historic_latin'),
-                    city_historic_latin = row.get('city_historic_latin'),
-                    repository_historic_latin = row.get('repository_historic_latin'),
-                )
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-class RiteNamesImportView(EditorRequiredMixin, MainMasterOnlyMixin, View):
+class RiteNamesImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportView):
+    table = 'RiteNames'
     required_permissions = ('add_ritenames',)
     main_subject = 'The rite names vocabulary'
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
 
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                new_section = self.get_id_by_name('Sections', row.get('section'), 'name')
-                
-                if new_section == None and row['section'] != None :
-                    return JsonResponse({'info': 'error: could not find value "'+row['section']+'" in table Sections'}, status=200)
-                
-                row['section'] = new_section
-
-                if row.get('votive') == 'yes' :
-                    row['votive']=True
-                elif row.get('votive') == 'no' :
-                    row['votive']=False
-                elif row.get('votive') == None :
-                    row['votive']=None
-                else:
-                    return JsonResponse({'info': 'error: "votive" can be only "yes", "no" or empty' }, status=200)
-
-
-                content = RiteNames(
-                    name = row.get('name'),
-                    english_translation  = row.get('english_translation'),
-                    section_id  = row.get('section'),
-                    votive  = row.get('votive'),
-                )
-
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-class FormulasImportView(EditorRequiredMixin, MainMasterOnlyMixin, View):
+class FormulasImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportView):
+    table = 'Formulas'
     required_permissions = ('add_formulas',)
     main_subject = 'The formulas vocabulary'
 
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
 
-    def import_data(self, data):
-        content_list = []
+class ImportSpecView(View):
+    """``/import/spec/`` - the column reference of every importable table."""
 
-        try:
-            for row in data:
+    def get(self, request):
+        from . import csv_import
+        from etlapp.main_guard import main_writes_allowed
 
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-
-                content = Formulas(
-                    id = row.get('id'),
-                    co_no  = row.get('co_no'),
-                    text  = row.get('text')
-                )
+        return JsonResponse(csv_import.spec_payload(main_writes_allowed()))
 
 
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
+class ImportTemplateView(View):
+    """``/import/template/<table>/`` - an empty CSV with the right header."""
 
-                #content.save()
-                content_list.append(content)
+    def get(self, request, table):
+        from . import csv_import
 
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
-
-class BibliographyImportView(EditorRequiredMixin, View):
-    required_permissions = ('add_bibliography',)
-
-    def post(self, request, *args, **kwargs):
-        try:
-            data = json.loads(request.body.decode('utf-8'))
-            import_result = self.import_data(data)
-            return import_result
-        except Exception as e:
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-    def import_data(self, data):
-        content_list = []
-
-        try:
-            for row in data:
-
-                for key, value in row.items():
-                    if value == '':
-                        row[key] = None
-
-                # Convert names to IDs
-                content = Bibliography(
-                    title = row.get('title'),
-                    author  = row.get('author'),
-                    shortname  = row.get('shortname'),
-                    year = row.get('year'),
-                    zotero_id  = row.get('zotero_id'),
-                    hierarchy  = row.get('hierarchy')
-                )
-
-
-                #content.authors.set(row.get('authors', []))
-                #content.data_contributor_id = row.get('contributor_id')
-
-                #content.save()
-                content_list.append(content)
-
-            for content in content_list:
-                content.save()
-        
-        except Exception as e:
-            # Log the error or handle it accordingly
-            # Importing none if there is an error in any row
-            return JsonResponse({'info': f'error: {str(e)}'}, status=200)
-
-
-        return JsonResponse({'info': 'success'}, status=200)
-
-
-    def get_id_by_name(self, model_name, name, field_name='name'):
-        model = apps.get_model(app_label='indexerapp', model_name=model_name)
-        obj = model.objects.filter(**{f'{field_name}__iexact': name}).first()
-        return obj.id if obj else None
+        spec = csv_import.TABLES.get(table)
+        if spec is None:
+            raise Http404('Unknown table')
+        response = HttpResponse(csv_import.template_csv(spec), content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = f'attachment; filename="{spec.key}_template.csv"'
+        return response
 
 
 class Index(View):
@@ -4582,54 +3854,83 @@ class ManuscriptTEI(TemplateView):
 
 
 class ContentCSVExportView(View):
-    def get(self, request, manuscript_uuid):
-        manuscript = _resolve_object_by_uuid_or_pk(Manuscripts, manuscript_uuid)
-        contents = Content.objects.filter(manuscript_uuid=manuscript)
+    """Content of one manuscript as CSV in the importer's own format.
 
-        # Prepare the response as a CSV file
-        response = HttpResponse(content_type='text/csv')
-        response['Content-Disposition'] = 'attachment; filename="content_export.csv"'
+    The header is the Content import template, so a downloaded file can be
+    edited and uploaded again ("update existing rows" matches it by uuid).
+    Related rows are written the way the importer reads them - by name.
+    """
+
+    def get(self, request, manuscript_uuid):
+        from .csv_import import CONTENT
+
+        manuscript = _resolve_object_by_uuid_or_pk(Manuscripts, manuscript_uuid)
+        contents = (
+            Content.objects.filter(manuscript_uuid=manuscript)
+            .select_related(
+                'formula_uuid', 'rubric_uuid', 'function_uuid', 'subfunction_uuid', 'liturgical_genre_uuid',
+                'section_uuid', 'subsection_uuid', 'quire_uuid', 'edition_index_uuid__bibliography_uuid',
+                'music_notation_uuid__music_notation_name_uuid', 'layer_uuid', 'mass_hour_uuid', 'genre_uuid',
+                'season_month_uuid', 'week_uuid', 'day_uuid', 'chant_mode_uuid', 'chant_differentia_uuid', 'melody_uuid',
+            )
+            .order_by('sequence_in_ms', 'id')
+        )
+
+        def attr(obj, name):
+            value = getattr(obj, name, None) if obj is not None else None
+            return '' if value is None else value
+
+        def yes_no(value):
+            return '' if value is None else ('yes' if value else 'no')
+
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        filename = re.sub(r'[^A-Za-z0-9_.-]+', '_', manuscript.name or 'manuscript').strip('_') or 'manuscript'
+        response['Content-Disposition'] = f'attachment; filename="{filename}_content.csv"'
 
         writer = csv.writer(response)
-        # Write header
-        writer.writerow([
-            "id", "manuscript_uuid", "sequence_in_ms", "formula_id", "formula_text_from_ms",
-            "similarity_by_user", "where_in_ms_from", "where_in_ms_to", "rubric_name_from_ms", "digital_page_number", "rubric_id",
-            "rubric_sequence_in_the_MS", "original_or_added", "biblical_reference", "reference_to_other_items",
-            "edition_index", "comments", "function_id", "subfunction_id", "liturgical_genre_id", "music_notation_id",
-            "quire_id", "section_id", "subsection_id", "contributor_id", "entry_date"
-        ])
-
-        # Write content rows
-        for content in contents:
-            writer.writerow([
-                content.id,
-                str(content.manuscript.uuid) if content.manuscript and content.manuscript.uuid else "",
-                content.sequence_in_ms,
-                content.formula.id if content.formula else "",
-                content.formula_text,
-                content.similarity_by_user,
-                foliation(content.where_in_ms_from),
-                foliation(content.where_in_ms_to),
-                content.rubric_name_from_ms,
-                content.digital_page_number,
-                content.rubric.id if content.rubric else "",
-                content.rubric_sequence,
-                content.original_or_added,
-                content.biblical_reference,
-                content.reference_to_other_items,
-                str(content.edition_index) if content.edition_index else "",
-                content.comments,
-                str(content.function) if content.function else "",
-                str(content.subfunction) if content.subfunction else "",
-                str(content.liturgical_genre) if content.liturgical_genre else "",
-                content.music_notation.id if content.music_notation else "",
-                content.quire.id if content.quire else "",
-                str(content.section) if content.section else "",
-                str(content.subsection) if content.subsection else "",
-                content.data_contributor.id if content.data_contributor else "",
-                content.entry_date,
-            ])
+        writer.writerow([col.name for col in CONTENT.columns])
+        for c in contents:
+            notation = c.music_notation_uuid
+            values = {
+                'uuid': c.uuid,
+                'sequence_in_ms': c.sequence_in_ms,
+                'where_in_ms_from': foliation(c.where_in_ms_from),
+                'where_in_ms_to': foliation(c.where_in_ms_to),
+                'digital_page_number': c.digital_page_number,
+                'rubric_name_from_ms': c.rubric_name_from_ms,
+                'subrubric_name_from_ms': c.subrubric_name_from_ms,
+                'rubric_id': attr(c.rubric_uuid, 'name'),
+                'rubric_sequence_in_the_MS': c.rubric_sequence,
+                'formula_id': attr(c.formula_uuid, 'id'),
+                'formula_text_from_ms': c.formula_text,
+                'similarity_by_user': c.similarity_by_user,
+                'original_or_added': c.original_or_added,
+                'function_id': attr(c.function_uuid, 'name'),
+                'subfunction_id': attr(c.subfunction_uuid, 'name'),
+                'liturgical_genre_id': attr(c.liturgical_genre_uuid, 'title'),
+                'section_id': attr(c.section_uuid, 'name'),
+                'subsection_id': attr(c.subsection_uuid, 'name'),
+                'music_notation_id': attr(notation.music_notation_name_uuid, 'name') if notation else '',
+                'quire_id': attr(c.quire_uuid, 'uuid'),
+                'edition_index': str(c.edition_index_uuid) if c.edition_index_uuid else '',
+                'edition_subindex': c.edition_subindex,
+                'biblical_reference': c.biblical_reference,
+                'reference_to_other_items': c.reference_to_other_items,
+                'comments': c.comments,
+                'layer': attr(c.layer_uuid, 'short_name'),
+                'mass_hour': attr(c.mass_hour_uuid, 'short_name'),
+                'genre': attr(c.genre_uuid, 'short_name'),
+                'season_month': attr(c.season_month_uuid, 'short_name'),
+                'week': attr(c.week_uuid, 'short_name'),
+                'day': attr(c.day_uuid, 'short_name'),
+                'proper_texts': yes_no(c.proper_texts),
+                'cantus_id': c.cantus_id,
+                'chant_mode': attr(c.chant_mode_uuid, 'short_name'),
+                'chant_differentia': attr(c.chant_differentia_uuid, 'short_name'),
+                'melody': c.melody,
+                'melody_id': attr(c.melody_uuid, 'melody_id'),
+            }
+            writer.writerow(['' if values.get(col.name) is None else values.get(col.name) for col in CONTENT.columns])
 
         return response
 

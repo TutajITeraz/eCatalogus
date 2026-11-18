@@ -1,0 +1,172 @@
+<!-- Digital page number assign: maps folio / page references to the pages of the digital copy. -->
+
+<script src="/static/js/digital_pages.js?v=20261117"></script>
+
+<div x-init="digital_pages_init()" class="imp dp-root">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <style>
+    .dp-root { color: #0d1b2a; }
+    .dp-root h2 { font-size: 18pt; margin: 18px 0 8px; }
+    .dp-root h3 { font-size: 13pt; font-weight: 600; margin: 12px 0 6px; }
+    /* notes and buttons follow the shared Data import look (importer_tools.css) */
+    .dp-note, .dp-warn, .dp-danger, .dp-ok { border: 1px solid; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 14px; }
+    .dp-note { background: var(--imp-info-soft); border-color: #c3d2e1; color: var(--imp-info); }
+    .dp-warn { background: var(--imp-warn-soft); border-color: #ecd49a; color: var(--imp-warn); }
+    .dp-danger { background: var(--imp-danger-soft); border-color: #e3b5b0; color: var(--imp-danger); }
+    .dp-ok { background: var(--imp-ok-soft); border-color: #b6d8bd; color: var(--imp-ok); }
+    .dp-btn { min-height: 38px; padding: 7px 16px; background: var(--imp-accent); color: #fff; font-weight: 600; font-size: 14px; border-radius: 8px; border: 1px solid var(--imp-accent); cursor: pointer; }
+    .dp-btn:hover { background: var(--imp-accent-hover); }
+    .dp-btn:disabled { background: #e8e1da; border-color: #e8e1da; color: #998d82; cursor: not-allowed; }
+    .dp-btn-light { padding: 4px 10px; background: var(--imp-surface); color: var(--imp-accent); border: 1px solid var(--imp-accent); border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; }
+    .dp-btn-light:hover { background: var(--imp-accent-soft); }
+    .dp-btn-danger { background: var(--imp-danger); border-color: var(--imp-danger); }
+    .dp-btn-danger:hover { background: #8a2a21; }
+    .dp-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    .dp-table th, .dp-table td { border: 1px solid #d6d0ca; padding: 3px 6px; text-align: left; vertical-align: top; }
+    .dp-table th { background: #f4ece5; position: sticky; top: 0; z-index: 1; }
+    .dp-table tr.dp-clickable { cursor: pointer; }
+    .dp-table tr.dp-clickable:hover td { background: #fbf5ef; }
+    .dp-scroll { max-height: 420px; overflow: auto; border: 1px solid #d6d0ca; }
+    .dp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+    @media (max-width: 1000px) { .dp-grid { grid-template-columns: minmax(0, 1fr); } }
+    .dp-viewer { border: 1px solid #d6d0ca; background: #2a2a2a; height: 620px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .dp-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .dp-viewer iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+    .dp-viewer .dp-empty { color: #ddd; padding: 20px; text-align: center; }
+    .dp-nav { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+    .dp-nav input { width: 80px; }
+    .dp-root input[type=text], .dp-root input[type=number], .dp-root select { border: 1px solid #b9aea4; border-radius: 3px; padding: 3px 6px; }
+    .dp-status { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
+    .dp-s-new { background: #d8f0d8; } .dp-s-same { background: #e8e8e8; } .dp-s-change { background: #ffd9b3; }
+    .dp-s-keep { background: #e3e0f5; } .dp-s-unmapped { background: #f6c8c8; } .dp-s-out_of_range { background: #f6c8c8; }
+    .dp-s-empty { background: #f0f0f0; color: #777; }
+    .dp-anchor-row td { padding: 3px; }
+    .dp-anchor-row input { width: 100%; }
+    .dp-muted { color: #6c757d; font-size: 12px; }
+    .dp-page-rows { max-height: 260px; overflow: auto; margin-top: 6px; }
+    .dp-flex { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .dp-summary td, .dp-summary th { text-align: right; }
+    .dp-summary td:first-child, .dp-summary th:first-child { text-align: left; }
+</style>
+    <nav class="imp-crumbs"><a href="/static/page.html?p=importer">Data import and tools</a> › Digital page numbers</nav>
+    <header class="imp-header" style="margin-bottom:8px">
+        <h1 class="caudex-bold">Digital page numbers</h1>
+    </header>
+
+    <div class="dp-note">
+        Every “where in MS” reference (e.g. <b>7v</b>) needs the number of the matching image in the digital copy
+        (IIIF canvas, gallery image or PDF page) for the links in the manuscript tables to open the right page.
+        Give one <b>anchor</b> (“folio 7v is digital page 24”); the following and preceding leaves are counted from it
+        (7v → 24, 8r → 25, 8v → 26 …). Where the scan is irregular (inserted colour chart, missing leaf, flyleaves),
+        add another anchor from that point on. Nothing is written until you press <b>Apply</b>; the old values are
+        downloaded as a backup and can be restored.
+    </div>
+
+    <div id="dp-auth" class="dp-danger" style="display:none"></div>
+
+    <!-- 1. manuscripts -->
+    <h2 class="caudex-bold">1. Manuscripts</h2>
+    <div class="dp-flex">
+        <input type="text" id="dp-ms-filter" placeholder="Filter by name / shelfmark" style="min-width:260px">
+        <label><input type="checkbox" id="dp-only-missing" checked> only manuscripts with missing digital page numbers</label>
+        <span id="dp-ms-count" class="dp-muted"></span>
+    </div>
+    <div class="dp-scroll mt-2" style="max-height:300px">
+        <table class="dp-table" id="dp-ms-table">
+            <thead><tr><th>Manuscript</th><th>Viewer</th><th>Numbering</th><th>Rows with reference</th><th>With digital page</th><th>Missing</th><th></th></tr></thead>
+            <tbody></tbody>
+        </table>
+    </div>
+
+    <!-- 2. selected manuscript -->
+    <div id="dp-ms-panel" style="display:none">
+        <h2 class="caudex-bold">2. <span id="dp-ms-title"></span></h2>
+        <div class="dp-flex dp-muted">
+            <span id="dp-ms-meta"></span>
+            <a id="dp-ms-link" target="_blank" style="color:blue">open manuscript page</a>
+        </div>
+        <div id="dp-existing-warning"></div>
+        <div id="dp-viewer-warning"></div>
+
+        <div class="dp-grid mt-2">
+            <!-- left: viewer -->
+            <div>
+                <h3>Digital copy</h3>
+                <div class="dp-nav">
+                    <button class="dp-btn-light" id="dp-prev">&#9664; prev</button>
+                    <label>page <input type="number" id="dp-page" min="1" value="1"></label>
+                    <span id="dp-page-total" class="dp-muted"></span>
+                    <button class="dp-btn-light" id="dp-next">next &#9654;</button>
+                    <span id="dp-page-label" class="dp-muted"></span>
+                    <a id="dp-page-open" target="_blank" class="dp-muted" style="color:blue">full size</a>
+                </div>
+                <div class="dp-viewer" id="dp-viewer"><div class="dp-empty">Select a manuscript</div></div>
+                <h3>Rows on this page <span class="dp-muted">(after the simulated assignment)</span></h3>
+                <div class="dp-page-rows" id="dp-page-rows"></div>
+            </div>
+
+            <!-- right: settings -->
+            <div>
+                <h3>Numbering of the manuscript</h3>
+                <label><input type="radio" name="dp-mode" value="foliation"> foliation (1r, 1v, 2r …)</label>
+                &nbsp;&nbsp;
+                <label><input type="radio" name="dp-mode" value="pagination"> pagination (1, 2, 3 …)</label>
+                <div id="dp-mode-note" class="dp-muted"></div>
+
+                <h3>Anchors <span class="dp-muted">(reference in the manuscript = digital page)</span></h3>
+                <table class="dp-table" id="dp-anchors">
+                    <thead><tr><th style="width:38%">Folio / page in MS</th><th style="width:22%">Digital page</th><th></th></tr></thead>
+                    <tbody></tbody>
+                </table>
+                <div class="dp-flex mt-2">
+                    <button class="dp-btn-light" id="dp-add-anchor">+ add anchor</button>
+                    <button class="dp-btn-light" id="dp-suggest" title="Read folio numbers from the canvas labels of the IIIF manifest">suggest from IIIF labels</button>
+                </div>
+                <div id="dp-anchor-msg" class="dp-muted mt-1"></div>
+
+                <h3>Tables</h3>
+                <div id="dp-tables"></div>
+
+                <h3>Existing values</h3>
+                <label><input type="radio" name="dp-overwrite" value="0" checked> fill only empty digital page numbers</label><br>
+                <label><input type="radio" name="dp-overwrite" value="1"> overwrite existing digital page numbers</label>
+
+                <h3>Simulation</h3>
+                <div id="dp-sim-error"></div>
+                <div id="dp-summary"></div>
+                <div class="dp-flex mt-2">
+                    <button class="dp-btn" id="dp-apply" disabled>Apply</button>
+                    <button class="dp-btn-light" id="dp-download-backup" style="display:none">download backup again</button>
+                    <button class="dp-btn-light" id="dp-undo" style="display:none">undo last apply</button>
+                    <label class="dp-btn-light" style="display:inline-block">restore from backup file…
+                        <input type="file" id="dp-restore-file" accept="application/json,.json" style="display:none"></label>
+                </div>
+                <div id="dp-apply-msg"></div>
+            </div>
+        </div>
+
+        <h3>Simulated assignment <span class="dp-muted">(click a row to show its page; “anchor” = this row is on the page shown on the left)</span></h3>
+        <div class="dp-flex">
+            <label>table <select id="dp-filter-table"><option value="">all</option></select></label>
+            <label>status <select id="dp-filter-status">
+                <option value="">all</option>
+                <option value="write">will be written</option>
+                <option value="new">new</option>
+                <option value="change">change</option>
+                <option value="keep">kept (existing differs)</option>
+                <option value="same">unchanged</option>
+                <option value="unmapped">not understood</option>
+                <option value="out_of_range">out of range</option>
+                <option value="empty">no reference</option>
+            </select></label>
+            <input type="text" id="dp-filter-text" placeholder="search text / folio">
+            <span id="dp-rows-count" class="dp-muted"></span>
+        </div>
+        <div class="dp-scroll mt-2" style="max-height:520px">
+            <table class="dp-table" id="dp-rows">
+                <thead><tr><th>Table</th><th>Seq.</th><th>Where (from – to)</th><th>Current</th><th>New</th><th>Status</th><th>Rule</th><th>Description</th><th></th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>

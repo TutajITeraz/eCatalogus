@@ -526,3 +526,95 @@ function getCookie(name) {
 
 
 var DISPLAY_EDIT_OPTIONS = null;
+
+// ---------------------------------------------------------------------------
+// "where in MS" links
+//
+// A folio label (7v) rarely matches the label of the digital copy, so the links
+// navigate by `digital_page_number` (1-based index of the IIIF canvas, gallery
+// image or PDF page) whenever the row has one, and fall back to label matching.
+// `where_in_ms_to` has no page number of its own: it is derived from the
+// distance between the two references (7v -> 8r is one page further).
+// On pages without a viewer the link opens the manuscript page at that page.
+// ---------------------------------------------------------------------------
+
+const WHERE_IN_MS_PREFIX = '(?:(?:fol|fo|ff|f|pp|p|s)\\.?\\s*)?';
+
+function whereInMsMode(labels) {
+    const declared = (window.whereInMsDefaultMode || '').toLowerCase();
+    if (declared.startsWith('foli')) return 'foliation';
+    if (declared.startsWith('pagin')) return 'pagination';
+    const folio = new RegExp('^' + WHERE_IN_MS_PREFIX + '\\d+\\s*[rv]\\b', 'i');
+    return (labels || []).some(l => l && folio.test(String(l).trim())) ? 'foliation' : 'pagination';
+}
+
+// Linear position of a reference: foliation 1r=1, 1v=2, 2r=3 …; pagination = page number.
+function whereInMsPosition(label, mode) {
+    if (label == null) return null;
+    const text = String(label).trim();
+    if (!text || text === '-') return null;
+    let m;
+    if (mode === 'foliation') {
+        m = text.match(new RegExp('^' + WHERE_IN_MS_PREFIX + '(\\d+)\\s*([rv])\\b', 'i'));
+        if (m) return 2 * parseInt(m[1], 10) - (m[2].toLowerCase() === 'r' ? 1 : 0);
+        m = text.match(new RegExp('^' + WHERE_IN_MS_PREFIX + '(\\d+)\\.([12])$'));
+        if (m) return 2 * parseInt(m[1], 10) - (m[2] === '1' ? 1 : 0);
+        m = text.match(new RegExp('^' + WHERE_IN_MS_PREFIX + '(\\d+)$'));
+        if (m) return 2 * parseInt(m[1], 10) - 1;
+        return null;
+    }
+    m = text.match(new RegExp('^' + WHERE_IN_MS_PREFIX + '(\\d+)$'));
+    return m ? parseInt(m[1], 10) : null;
+}
+
+function _whereInMsEscape(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+// HTML of the "where in MS" cell: one link for a single page, "from - to" for a range.
+function whereInMsLinks(row, manuscriptUuid) {
+    const from = row.where_in_ms_from;
+    const to = row.where_in_ms_to;
+    const dpn = parseInt(row.digital_page_number, 10);
+    const ms = manuscriptUuid || row.manuscript_uuid || row.manuscript || '';
+    const link = label =>
+        `<b><a class="where-in-ms-link" style="cursor:pointer" data-label="${_whereInMsEscape(label)}"` +
+        ` data-from="${_whereInMsEscape(from)}" data-dpn="${dpn > 0 ? dpn : ''}" data-ms="${_whereInMsEscape(ms)}"` +
+        ` title="${dpn > 0 ? 'digital page ' + dpn : 'no digital page number'}"` +
+        ` onclick="goToWhereInMs(this)">${_whereInMsEscape(label)}</a></b>`;
+    const hasFrom = from != null && from !== '' && from !== '-';
+    const hasTo = to != null && to !== '' && to !== '-' && to !== 'None';
+    if (!hasFrom && !hasTo) return '';
+    if (!hasTo || to === from) return link(from);
+    if (!hasFrom) return link(to);
+    return link(from) + ' - ' + link(to);
+}
+
+// Digital page of `label`, given the row's digital page for `from`.
+function whereInMsTargetPage(label, from, dpn) {
+    dpn = parseInt(dpn, 10);
+    if (!(dpn > 0)) return null;
+    if (label === from) return dpn;
+    const mode = whereInMsMode([from, label]);
+    const a = whereInMsPosition(from, mode);
+    const b = whereInMsPosition(label, mode);
+    if (a == null || b == null) return null;
+    const target = dpn + (b - a);
+    return target > 0 ? target : null;
+}
+
+function goToWhereInMs(el) {
+    const label = el.dataset.label;
+    const target = whereInMsTargetPage(label, el.dataset.from, el.dataset.dpn);
+    if (typeof window.goToDigitalPage === 'function') {
+        if (target && window.goToDigitalPage(target)) return;
+        if (typeof window.goToCanvasByLabel === 'function') window.goToCanvasByLabel(label);
+        return;
+    }
+    if (!el.dataset.ms) return;
+    const params = new URLSearchParams({ p: 'manuscript', manuscript_uuid: el.dataset.ms, folio: label });
+    if (target) params.set('dpn', target);
+    window.open(`${pageRoot}/static/page.html?${params.toString()}`, '_blank');
+}

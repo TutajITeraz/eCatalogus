@@ -183,8 +183,18 @@ def auto_populate_digital_page_number(sender, instance, **kwargs):
             # Choose the first one
             content = contents.first()
             instance.digital_page_number = content.digital_page_number
-        else:
+        elif _where_in_ms_changed(sender, instance):
+            # The stored page belonged to the old reference.
             instance.digital_page_number = None
+        # Otherwise keep the stored page: it may have been assigned by the
+        # "Digital page number assign" tool for a leaf that has no Content row.
+
+
+def _where_in_ms_changed(model, instance):
+    if instance.pk is None:
+        return instance.digital_page_number is None
+    previous = model.objects.filter(pk=instance.pk).values_list('where_in_ms_from', flat=True).first()
+    return previous != instance.where_in_ms_from
 
 # Signal for Content to update related models
 @receiver(post_save, sender=Content)

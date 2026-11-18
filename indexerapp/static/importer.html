@@ -1,90 +1,172 @@
-    <!-- for data importer: -->
-    <script
-      src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js"
-      crossorigin="anonymous"></script>
 
-      
-<script src="/static/js/importer.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js" crossorigin="anonymous"></script>
+<script src="/static/js/importer.js?v=20261118"></script>
 
-<div x-init="importer_init()" class="px-2">
-    <div>
-        <a href="/static/page.html?p=import_gallery" class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-2 mb-4 inline-block">Go to Gallery Importer</a>
-        <a href="/admin/indexerapp/bibliography/zotero-importer/" class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-2 mb-4 inline-block ml-0 sm:ml-3">Open Bibliography Zotero Importer</a>
-    </div>
+<div x-init="importer_init()" class="imp" id="importer">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <header class="imp-header">
+        <h1 class="caudex-bold">Data import and tools</h1>
+        <p class="imp-lead">Add data to the database from spreadsheets and other sources. Each tool below opens on its own page;
+            the CSV import and the manuscript tools are on this page.</p>
+    </header>
 
-    <div class="mb-5 rounded border border-[#b7c4d3] bg-[#edf3f8] px-4 py-3 text-[#274060]">
-        Bibliography linked to Zotero is now imported through the admin Zotero importer. It loads collections dynamically, lets you pick multiple items, and attaches them directly to a selected manuscript.
-    </div>
+    <nav class="imp-tools" aria-label="Import tools">
+        <a class="imp-tool is-current" href="#csv-import">
+            <strong>CSV import</strong>
+            <span>Manuscript content, manuscripts, bibliography and vocabularies from a .csv file.</span>
+            <em>On this page ↓</em>
+        </a>
+        <a class="imp-tool" href="/static/page.html?p=catalogue_parser">
+            <strong>Catalogue parser</strong>
+            <span>Turn a catalogue description (“Rubric (f. 12v); …”) into a content file.</span>
+            <em>Open →</em>
+        </a>
+        <a class="imp-tool" href="/static/page.html?p=import_gallery">
+            <strong>Gallery images</strong>
+            <span>Upload and manage the images of a manuscript.</span>
+            <em>Open →</em>
+        </a>
+        <a class="imp-tool" href="/static/page.html?p=digital_pages">
+            <strong>Digital page numbers</strong>
+            <span>Link folio / page references to the pages of the digital copy.</span>
+            <em>Open →</em>
+        </a>
+        <a class="imp-tool" href="/static/page.html?p=zotero_importer">
+            <strong>Zotero bibliography</strong>
+            <span>Pick items from the Zotero library and attach them to a manuscript.</span>
+            <em>Open →</em>
+        </a>
+        <a class="imp-tool" href="#ms-tools">
+            <strong>Manuscript content tools</strong>
+            <span>Export, delete, or assign the content of a manuscript to a tradition.</span>
+            <em>On this page ↓</em>
+        </a>
+    </nav>
 
-    <h1 class="text-[#0d1b2a] text-[32px] sm:text-[40pt] caudex-bold text-left mt-4 mb-3" >Content importer</h1>
-    <h2 class="text-[16pt] text-[#0d1b2a] caudex-bold text-left mb-5">1. Download and fill the file with data:</h2>
-    <ul>
-        <li><a href="/static/files/Manuscripts_sample.csv">Manuscripts_sample.csv</a></li>
-        <li><a href="/static/files/Bibliography_sample.csv">Bibliography_sample.csv</a></li>
-        <li><a href="/static/files/Content_sample.csv">Content_sample.csv</a></li> 
-        <li><a href="/static/files/EditionContent_sample.csv">EditionContent_sample.csv</a></li> 
-        <li><a href="/static/files/Formulas_sample.csv">Formulas_sample.csv</a></li> 
-        <li><a href="/static/files/Manuscripts_sample.csv">Manuscripts_sample.csv</a></li> 
-        <li><a href="/static/files/RiteNames_sample.csv">RiteNames_sample.csv</a></li> 
-        <li><a href="/static/files/TimeReference_sample.csv">TimeReference_sample.csv</a></li>
-    </ul>
+    <div id="imp-auth" class="imp-note error imp-hidden"></div>
 
-    or use the <a href="/static/page.html?p=catalogue_parser" style="color:blue">Catalogue Parser</a> to generate the .csv file from the catalogue text.
+    <!-- ================================================================ CSV import -->
+    <h2 class="imp-section-title caudex-bold" id="csv-import">CSV import</h2>
+    <p class="imp-section-lead">An import is all-or-nothing: if any row has a problem, nothing is written and every problem is listed.</p>
 
-    <h2 class="text-[16pt] text-[#0d1b2a] caudex-bold text-left mb-5">2. Upload .csv file:</h2>
-    <p>Drag & drop file below, or click and select it using system file browser.</p>
-    <div id="upload-container" onclick="browseFile()" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
-        <p>Upload .csv</p>
-        <input type="file" id="file-input" style="display: none" onchange="handleFile()">
-    </div>
-
-    <h2 class="text-[16pt] text-[#0d1b2a] caudex-bold text-left mb-5">3. Check the data:</h2>
-    <div id="ms_selector">
-        <h3>3.1. Select manuscript:</h3>
-        <label for="ms_select">Manuscript:</label>
-        <select class="manuscript_filter" id="ms_select">
-        </select>
-        <div class="flex flex-col gap-3 mt-4 sm:flex-row sm:flex-wrap">
-            <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#f1dfcf] rounded w-[200px] hover:bg-[#e6d1bf] text-center" type="button" onclick="openManuscriptAdminPopup()">Add manuscript</button>
-            <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#f4e8df] rounded w-[200px] hover:bg-[#eadfd6] text-center" type="button" onclick="refreshImporterManuscripts()">Refresh manuscript list</button>
+    <!-- 1. type -->
+    <section class="imp-card">
+        <h2><span class="imp-step">1</span> What are you importing?</h2>
+        <p class="imp-sub">Choose the kind of data. When you upload a file, the type is detected from its columns.</p>
+        <div class="imp-fields">
+            <div class="imp-field">
+                <label for="imp-table">Data type</label>
+                <select id="imp-table"></select>
+                <span class="imp-hint" id="imp-table-desc"></span>
+            </div>
+            <div class="imp-field">
+                <span class="imp-label">Template</span>
+                <div><a class="imp-btn secondary" id="imp-template" href="#" download>Download empty CSV template</a></div>
+                <span class="imp-hint">The header row lists every column. Columns may be left out or in any order; empty cells are fine unless marked required.</span>
+            </div>
         </div>
-        <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#e8d3c3] rounded w-[200px] hover:bg-[#dec5b2] text-center mt-7" id="download-csv-from-server" onclick="downloadContentCSV()" style="display: none">Download data from the server as .csv</button>
-        <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#e8d3c3] rounded w-[200px] hover:bg-[#dec5b2] text-center mt-7" id="delete-ms-content" onclick="deleteMSContent()" style="display: none">Delete all content</button>
+        <div id="imp-main-only" class="imp-note warn imp-hidden"></div>
+        <details id="imp-columns-details">
+            <summary>Column reference</summary>
+            <div class="imp-details-body">
+                <div class="imp-scroll" style="max-height:420px">
+                    <table class="imp-table" id="imp-columns"></table>
+                </div>
+            </div>
+        </details>
+    </section>
+
+    <!-- 2. file -->
+    <section class="imp-card">
+        <h2><span class="imp-step">2</span> Upload the file</h2>
+        <p class="imp-sub">A .csv file in UTF-8 with a header row. Need a content file from a printed catalogue? Use the
+            <a href="/static/page.html?p=catalogue_parser" style="color:var(--imp-accent);font-weight:600">Catalogue parser</a>.</p>
+        <label class="imp-drop" id="imp-drop" for="imp-file">
+            <strong id="imp-drop-title">Drop a .csv file here or click to choose</strong>
+            <span id="imp-drop-sub">The file stays in your browser until you press Import.</span>
+        </label>
+        <input type="file" id="imp-file" accept=".csv,text/csv" class="imp-hidden">
+        <div id="imp-file-report"></div>
+    </section>
+
+    <!-- 3. target -->
+    <section class="imp-card is-disabled" id="imp-target-card">
+        <h2><span class="imp-step">3</span> Where does it go?</h2>
+        <p class="imp-sub" id="imp-target-sub">Upload a file first.</p>
+        <div class="imp-fields">
+            <div class="imp-field imp-hidden" id="imp-ms-field">
+                <label for="imp-ms">Manuscript <span class="imp-badge req">required</span></label>
+                <select id="imp-ms"></select>
+                <span class="imp-hint">Every row is attached to this manuscript.
+                    <a href="#" id="imp-ms-add" style="color:var(--imp-accent)">Create a new manuscript</a> (opens the admin in a new window, then search for it here).</span>
+            </div>
+            <div class="imp-field imp-hidden" id="imp-contrib-field">
+                <label for="imp-contrib">Data contributor <span class="imp-badge req">required</span></label>
+                <select id="imp-contrib"></select>
+                <span class="imp-hint">The person credited for the imported rows.</span>
+            </div>
+        </div>
+        <div class="imp-hidden" id="imp-update-field" style="margin-top:14px">
+            <label class="imp-check">
+                <input type="checkbox" id="imp-use-uuids">
+                <span><b>Update existing rows</b> - rows whose <code>uuid</code> matches existing content of this manuscript are
+                    updated instead of added. Use this for a file you downloaded with “Download content as CSV” and edited.
+                    Rows without a uuid are added as new.</span>
+            </label>
+        </div>
+        <p class="imp-muted imp-hidden" id="imp-no-target">This data type needs no manuscript or contributor.</p>
+    </section>
+
+    <!-- 4. check & import -->
+    <section class="imp-card is-disabled" id="imp-run-card">
+        <h2><span class="imp-step">4</span> Check and import</h2>
+        <p class="imp-sub"><b>Check</b> runs the whole import against the database without saving, so you see every problem
+            (unknown names, wrong values) first. <b>Import</b> writes the rows.</p>
+        <div class="imp-actions" style="margin-top:0">
+            <button class="imp-btn secondary" id="imp-check" disabled>Check against the database</button>
+            <button class="imp-btn" id="imp-run" disabled>Import</button>
+            <button class="imp-btn secondary imp-hidden" id="imp-reset">Start over</button>
+        </div>
+        <div id="imp-result"></div>
+        <h3 id="imp-preview-title" class="imp-hidden">Preview</h3>
+        <div class="imp-scroll imp-hidden" id="imp-preview-wrap">
+            <table class="imp-table" id="imp-preview"></table>
+        </div>
+        <p class="imp-muted" id="imp-preview-note"></p>
+    </section>
+
+    <!-- ================================================================ manuscript tools -->
+    <h2 class="imp-section-title caudex-bold" id="ms-tools">Manuscript content tools</h2>
+    <p class="imp-section-lead">Work on the content that is already in the database. Deleting and assigning need a superuser account.</p>
+
+    <div class="imp-two">
+        <section class="imp-card">
+            <h2>Manuscript</h2>
+            <p class="imp-sub">Choose a manuscript to export or delete its content.</p>
+            <div class="imp-field">
+                <label for="tools-ms">Manuscript</label>
+                <select id="tools-ms"></select>
+            </div>
+            <div class="imp-actions">
+                <button class="imp-btn secondary" id="tools-export" disabled>Download content as CSV</button>
+                <button class="imp-btn danger" id="tools-delete" disabled>Delete all content…</button>
+            </div>
+            <p class="imp-hint" style="margin-top:8px">The CSV uses the import format: edit it and upload it above with “Update existing rows”.</p>
+        </section>
+
+        <section class="imp-card">
+            <h2>Tradition</h2>
+            <p class="imp-sub">A tradition groups formulas. Adding a manuscript to a tradition adds every formula used in its content.</p>
+            <div class="imp-field">
+                <label for="tools-tradition">Tradition</label>
+                <select id="tools-tradition"></select>
+            </div>
+            <div class="imp-actions">
+                <button class="imp-btn" id="tools-assign" disabled>Add the manuscript’s formulas</button>
+                <button class="imp-btn danger" id="tools-untradition" disabled>Remove all formulas…</button>
+            </div>
+            <p class="imp-hint" style="margin-top:8px" id="tools-assign-hint">Choose a manuscript on the left and a tradition here.</p>
+        </section>
     </div>
-
-    <div id="contributor_selector">
-        <h3>3.2. Select contributor:</h3>
-        <label for="contributor_select">Contributor:</label>
-        <select class="contributor_filter" id="contributor_select">
-        </select>
-    </div>
-
-
-    <table id="data-table" style="display: none">
-        <!-- Table content will be dynamically generated here -->
-    </table>
-
-    <p id="error-info"></p>
-    <p id="loading-info">Sending data... please wait. Do NOT close this window</p>
-    
-    <h2 class="text-[16pt] text-[#0d1b2a] caudex-bold text-left mb-5" >4. Send data to the database:</h2>
-    <div class="mb-4 rounded border border-[#d97706] bg-[#fff3e0] px-4 py-3 text-[#9a3412]">
-        Import can create new records or overwrite existing ones when the file contains stable identifiers. By default UUID and legacy row IDs from the file are stripped before upload.
-    </div>
-    <label class="mb-4 flex items-center gap-2 text-[#0d1b2a]">
-        <input type="checkbox" id="use-file-uuids">
-        <span>Use uuids from file</span>
-    </label>
-    <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#e8d3c3] rounded w-[200px] hover:bg-[#dec5b2] text-center mt-7" id="send-to-server" onclick="sendToServer()" style="display: none">Send to database</button>
-    
-    <div id="tradition_selector">
-        <h2 class="text-[16pt] text-[#0d1b2a] caudex-bold text-left mb-5" >5. Assign ms content to the tradition (Optional):</h2>
-        <label for="ms_select">Tradition:</label>
-        <select class="tradition_filter" id="tradition_select">
-        </select>
-        <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#e8d3c3] rounded w-[200px] hover:bg-[#dec5b2] text-center mt-7" id="content-to-tradition" onclick="assignMSContentToTheTradition()" style="display: none">Assign all content from MS to the tradition</button>
-        <button class="py-2 text-[#0d1b2a] font-semibold shadow drop-shadow-md bg-[#e8d3c3] rounded w-[200px] hover:bg-[#dec5b2] text-center mt-7" id="delete-tradition-content" onclick="deleteTraditionContent()" style="display: none">Delete tradition content</button>
-
-    </div>
-    
+    <div id="tools-result"></div>
 </div>

@@ -499,18 +499,7 @@ function init_layouts_table() {
         data: "where",
         title: "where in MS",
         render: (data, type, row) => {
-          //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-          //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-          //if(fromIndex)
-          fromText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_from}')">${row.where_in_ms_from}</a></b>`;
-          //if(toIndex)
-          toText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_to}')">${row.where_in_ms_to}</a></b>`;
-          return row.where_in_ms_from === row.where_in_ms_to ||
-            row.where_in_ms_to === "-"
-            ? fromText
-            : `${fromText} - ${toText}`;
+          return whereInMsLinks(row);
         },
         width: "10%",
         orderable: false,
@@ -645,14 +634,7 @@ function init_music_table() {
         data: "where",
         title: "where in MS",
         render: (data, type, row) => {
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-          fromText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_from}')">${row.where_in_ms_from}</a></b>`;
-          toText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_to}')">${row.where_in_ms_to}</a></b>`;
-          return row.where_in_ms_from === row.where_in_ms_to ||
-            row.where_in_ms_to === "-"
-            ? fromText
-            : `${fromText} - ${toText}`;
+          return whereInMsLinks(row);
         },
         width: "12%",
         orderable: false,
@@ -747,34 +729,8 @@ function init_content_table(reinit = false) {
         data: "where",
         title: "where in MS",
         render: function (data, type, row, meta) {
-          //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-          //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-
-          //if(fromIndex)
-          fromText =
-            "<b><a  onclick=\"goToCanvasByLabel('" +
-            row.where_in_ms_from +
-            "')\">" +
-            row.where_in_ms_from +
-            "</a></b>";
-
-          //if(toIndex)
-          toText =
-            "<b><a  onclick=\"goToCanvasByLabel('" +
-            row.where_in_ms_to +
-            "')\">" +
-            row.where_in_ms_to +
-            "</a></b>";
-
-          if (
-            row.where_in_ms_from == row.where_in_ms_to ||
-            row.where_in_ms_to == "-"
-          )
-            return fromText;
-          return fromText + " - " + toText;
+          return whereInMsLinks(row);
         },
         width: "10%",
         orderable: false,
@@ -936,6 +892,7 @@ function init_content_table(reinit = false) {
         render: (data, type, row) =>
           renderAdminPopupActions("content", "content", "window.content_table", data, type, row),
       },
+      { data: "digital_page_number", title: "digital page number", visible: false },
     ],
     order: [
       [1, "asc"], // kolumna 1 to sequence_in_ms, rosnąco
@@ -1044,18 +1001,7 @@ function init_quires_table() {
         data: "where",
         title: "where in MS",
         render: (data, type, row) => {
-          //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-          //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-          //if(fromIndex)
-          fromText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_from}')">${row.where_in_ms_from}</a></b>`;
-          //if(toIndex)
-          toText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_to}')">${row.where_in_ms_to}</a></b>`;
-          return row.where_in_ms_from === row.where_in_ms_to ||
-            row.where_in_ms_to === "-"
-            ? fromText
-            : `${fromText} - ${toText}`;
+          return whereInMsLinks(row);
         },
         width: "15%",
         orderable: false,
@@ -1140,21 +1086,8 @@ function init_decoration_table() {
                 "data": "where",
                 "title": "Where in MS",
                 "render": function (data, type, row, meta) {
-                    //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-                    //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
-                    let fromText = row.where_in_ms_from;
-                    let toText = row.where_in_ms_to;
-
-                    //if(fromIndex)
-                    fromText = '<b><a  onclick="goToCanvasByLabel(\'' + row.where_in_ms_from + '\')">' + row.where_in_ms_from + '</a></b>';
-
-                    //if(toIndex)
-                    toText = '<b><a  onclick="goToCanvasByLabel(\'' + row.where_in_ms_to + '\')">' + row.where_in_ms_to + '</a></b>';
-
-                    if (row.where_in_ms_from == row.where_in_ms_to || row.where_in_ms_to == '-')
-                        return fromText;
-                    return fromText + ' - ' + toText;
+                    return whereInMsLinks(row);
                 }
             },
             { "data": "content", "title": "content", "visible": false },
@@ -1164,8 +1097,6 @@ function init_decoration_table() {
                 "data": "decorated_content",
                 "title": "Decorated content",
                 "render": function (data, type, row, meta) {
-                    //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-                    //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
                     let content = row.content;
                     let calendar = row.calendar;
@@ -1360,8 +1291,6 @@ function init_decoration_table(table_info) {
         data: "decorated_content",
         title: "decorated content",
         render: function (data, type, row, meta) {
-          //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-          //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
           let content = row.content;
           let calendar = row.calendar;
@@ -1380,34 +1309,8 @@ function init_decoration_table(table_info) {
         data: "where",
         title: "where in MS",
         render: function (data, type, row, meta) {
-          //let fromIndex = findCanvasIndexByLabel(row.where_in_ms_from);
-          //let toIndex = findCanvasIndexByLabel(row.where_in_ms_to);
 
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-
-          //if(fromIndex)
-          fromText =
-            "<b><a  onclick=\"goToCanvasByLabel('" +
-            row.where_in_ms_from +
-            "')\">" +
-            row.where_in_ms_from +
-            "</a></b>";
-
-          //if(toIndex)
-          toText =
-            "<b><a  onclick=\"goToCanvasByLabel('" +
-            row.where_in_ms_to +
-            "')\">" +
-            row.where_in_ms_to +
-            "</a></b>";
-
-          if (
-            row.where_in_ms_from == row.where_in_ms_to ||
-            row.where_in_ms_to == "-"
-          )
-            return fromText;
-          return fromText + " - " + toText;
+          return whereInMsLinks(row);
         },
         width: "10%",
         orderable: false,
@@ -1826,14 +1729,7 @@ function init_main_hands() {
             row.is_range_interrupted === "yes"
           )
             return "";
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-          fromText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_from}')">${row.where_in_ms_from}</a></b>`;
-          toText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_to}')">${row.where_in_ms_to}</a></b>`;
-          return row.where_in_ms_from === row.where_in_ms_to ||
-            row.where_in_ms_to === "-"
-            ? fromText
-            : `${fromText} - ${toText}`;
+          return whereInMsLinks(row);
         },
         width: "15%",
         orderable: false,
@@ -1932,14 +1828,7 @@ function init_additions_hands() {
             row.is_range_interrupted === "yes"
           )
             return "";
-          let fromText = row.where_in_ms_from;
-          let toText = row.where_in_ms_to;
-          fromText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_from}')">${row.where_in_ms_from}</a></b>`;
-          toText = `<b><a onclick="goToCanvasByLabel('${row.where_in_ms_to}')">${row.where_in_ms_to}</a></b>`;
-          return row.where_in_ms_from === row.where_in_ms_to ||
-            row.where_in_ms_to === "-"
-            ? fromText
-            : `${fromText} - ${toText}`;
+          return whereInMsLinks(row);
         },
         width: "15%",
         orderable: false,
@@ -2911,33 +2800,39 @@ manuscript_init = function () {
       }
 
       // Sprawdź, czy manifest jest już załadowany
-      if (state.manifests[manifestId]) {
-        const manifest = state.manifests[manifestId].json;
+      const manifest = state.manifests[manifestId] && state.manifests[manifestId].json;
+      if (!manifest) return [];
 
-        // Sprawdź, czy manifest zawiera elementy
-        if (manifest.items && manifest.items.length > 0) {
-          const canvases = manifest.items;
-          const canvasList = [];
+      // IIIF Presentation 3 (items) and 2 (sequences[0].canvases)
+      const canvases =
+        (manifest.items && manifest.items.length && manifest.items) ||
+        (manifest.sequences && manifest.sequences[0] && manifest.sequences[0].canvases) ||
+        [];
+      const canvasList = canvases.map((canvas, i) => ({
+        index: i,
+        id: canvas.id || canvas["@id"],
+        label: iiifLabelText(canvas.label),
+      }));
+      if (canvasList.length) window.allCanvasesWithLabels = canvasList;
+      return canvasList;
+    }
 
-          for (let i = 0; i < canvases.length; i++) {
-            const canvas = canvases[i];
-            const label = canvas.label;
-            canvasList.push({
-              index: i,
-              id: canvas.id,
-              label: label[Object.keys(label)[0]][0],
-            });
-          }
+    function iiifLabelText(label) {
+      if (label == null) return "";
+      if (typeof label === "string") return label;
+      if (Array.isArray(label)) return label.length ? iiifLabelText(label[0]) : "";
+      if (label["@value"] != null) return String(label["@value"]);
+      const values = label[Object.keys(label)[0]];
+      return Array.isArray(values) && values.length ? String(values[0]) : "";
+    }
 
-          window.allCanvasesWithLabels = canvasList;
-
-          return canvasList;
-        } else {
-          return [];
-        }
-      } else {
-        return [];
-      }
+    // "f. 7v", "7v (0018)", "Fol. 7v" -> "7v"
+    function canvasLabelKey(label) {
+      return String(label || "")
+        .toLowerCase()
+        .replace(/\s*\(.*\)\s*$/, "")
+        .replace(/^(fol|fo|f|p|s)\.?\s*/, "")
+        .replace(/\s+/g, "");
     }
 
     window.getAllCanvasesWithLabels = getAllCanvasesWithLabels;
@@ -2950,6 +2845,11 @@ manuscript_init = function () {
         if (canvases[i].label === label) {
           return canvases[i].id;
         }
+      }
+      const key = canvasLabelKey(label);
+      if (key) {
+        const loose = canvases.find((c) => canvasLabelKey(c.label) === key);
+        if (loose) return loose.id;
       }
       return null;
     }
@@ -3011,6 +2911,63 @@ manuscript_init = function () {
       }
     }
     window.goToCanvasByLabel = goToCanvasByLabel;
+
+    // Navigate the active viewer to digital page `n` (1-based): IIIF canvas,
+    // gallery image or PDF page. Returns false when the viewer cannot do it (yet).
+    function goToDigitalPage(n) {
+      n = parseInt(n, 10);
+      if (!(n > 0)) return false;
+      const miradorEl = document.getElementById("my-mirador");
+      const galleryEl = document.getElementById("manuscript-gallery");
+      const miradorVisible = miradorEl && miradorEl.style.display !== "none" && miradorEl.offsetParent !== null;
+      const galleryVisible = galleryEl && galleryEl.offsetParent !== null;
+      const pdfEmbed = Array.from(document.querySelectorAll('#leftColumn embed[type="application/pdf"]'))
+        .find((el) => el.offsetParent !== null);
+
+      if (miradorVisible) {
+        const canvases = getAllCanvasesWithLabels();
+        if (!canvases[n - 1]) {
+          if (canvases.length) console.warn(`Digital page ${n} is beyond the ${canvases.length} canvases of the manifest`);
+          return false;
+        }
+        goToCanvasById(canvases[n - 1].id);
+        return true;
+      }
+      if (galleryVisible && window.galleryInstance && window.galleryDynamicEl) {
+        if (n > window.galleryDynamicEl.length) return false;
+        window.galleryInstance.slide(n - 1);
+        return true;
+      }
+      if (pdfEmbed) {
+        // <embed> ignores a changed #page fragment, so it is replaced.
+        const base = (pdfEmbed.getAttribute("src") || "").split("#")[0];
+        if (!base) return false;
+        const fresh = pdfEmbed.cloneNode(false);
+        fresh.removeAttribute("x-bind:src");
+        fresh.setAttribute("src", `${base}#page=${n}`);
+        pdfEmbed.replaceWith(fresh);
+        return true;
+      }
+      return false;
+    }
+    window.goToDigitalPage = goToDigitalPage;
+
+    window.whereInMsDefaultMode = ms_info.manuscript.foliation_or_pagination || "";
+
+    // Deep link from other pages: ?dpn=24&folio=7v
+    const wantedPage = parseInt(urlParams.get("dpn"), 10);
+    const wantedFolio = urlParams.get("folio");
+    if (wantedPage > 0 || wantedFolio) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        tries++;
+        const ready =
+          (wantedPage > 0 && goToDigitalPage(wantedPage)) ||
+          (!(wantedPage > 0) && wantedFolio && findCanvasIndexByLabel(wantedFolio) !== null &&
+            (goToCanvasByLabel(wantedFolio), true));
+        if (ready || tries > 40) clearInterval(timer);
+      }, 500);
+    }
 
     // Przykład użyciaj
     // goToCanvasById('my-mirador', 'your-canvas-id'); // Zamień 'your-canvas-id' na właściwy identyfikator kanwy

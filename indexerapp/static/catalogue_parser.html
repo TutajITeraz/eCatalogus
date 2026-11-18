@@ -1,25 +1,44 @@
- 
-<script src="/static/js/catalogue_parser.js"></script>
- 
-  <style>
-    textarea { width: 100%; height: 150px; margin-bottom: 10px; }
-    button { margin-right: 10px; }
-    table { border-collapse: collapse; margin-top: 20px; width: 100%; }
-    th, td { border: 1px solid #ccc; padding: 5px; font-size: 12px; }
-  </style>
-<div  id="assistant" x-init="catalogue_parser_init()" class="px-2 flex flex-col">
-    <div class="flex flex-row mb-3">
-        <h1 class="text-[#0d1b2a] text-[32px] sm:text-[40pt] caudex-bold text-left mt-4 mb-3 pl-3" style="vertical-align: middle; display: inline-block;">Catalogue parser</h1>
-    </div>
-    <div class="flex flex-row mb-3">
-        <textarea id="catalogueText" placeholder="Paste Catalogue Description here..."></textarea><br />
-    </div>
 
-    <div class="flex flex-row mb-3">
-        <button class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-5" onclick="displayTable()">display as table below</button>
-        <button class="py-2 px-1 sm:py-4 sm:px-6 bg-[#795a42] hover:bg-[#997a62] text-white font-semibold rounded drop-shadow text-base mt-5" onclick="downloadCSV()">download as .csv</button>
-    </div>
-    
-  <div id="output"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js" crossorigin="anonymous"></script>
+<script src="/static/js/catalogue_parser.js?v=20261118"></script>
 
+<div x-init="catalogue_parser_init()" class="imp">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <nav class="imp-crumbs"><a href="/static/page.html?p=importer">Data import and tools</a> › Catalogue parser</nav>
+    <header class="imp-header">
+        <h1 class="caudex-bold">Catalogue parser</h1>
+        <p class="imp-lead">Paste the list of contents from a printed catalogue. Every item followed by its folio or page in
+            brackets becomes one row of a manuscript content file, ready for the CSV import.</p>
+    </header>
+
+    <section class="imp-card">
+        <h2><span class="imp-step">1</span> Paste the description</h2>
+        <p class="imp-sub">Items are separated by semicolons or new lines and end with the location in brackets:
+            <code>(f. 12v)</code>, <code>(p. 34)</code>, <code>(12v)</code> or a range such as <code>(f. 12v-13r)</code>.</p>
+        <textarea id="cp-text" placeholder="Ordo ad faciendum catechumenum (f. 1r); Benedictio salis (f. 2v); Benedictio aquae (f. 3r-4v)"></textarea>
+        <div class="imp-actions">
+            <button class="imp-btn secondary small" id="cp-example">Insert an example</button>
+            <button class="imp-btn secondary small" id="cp-clear">Clear</button>
+        </div>
+
+        <h3>Options</h3>
+        <label class="imp-check"><input type="checkbox" id="cp-empty-pages">
+            <span>Add an empty row for every folio / page without an item (from the first to the last one mentioned)</span></label>
+        <label class="imp-check"><input type="checkbox" id="cp-dpn">
+            <span>Fill <code>digital_page_number</code> assuming the digital copy starts at 1r / page 1 with no extra images.
+                Usually it does not - the <a href="/static/page.html?p=digital_pages" style="color:var(--imp-accent)">Digital page numbers</a>
+                tool can set them precisely after the import.</span></label>
+    </section>
+
+    <section class="imp-card">
+        <h2><span class="imp-step">2</span> Result</h2>
+        <div id="cp-report"><p class="imp-muted">Nothing parsed yet.</p></div>
+        <div class="imp-actions">
+            <button class="imp-btn" id="cp-to-importer" disabled>Open in CSV import</button>
+            <button class="imp-btn secondary" id="cp-download" disabled>Download .csv</button>
+        </div>
+        <div class="imp-scroll imp-hidden" id="cp-table-wrap" style="margin-top:12px">
+            <table class="imp-table" id="cp-table"></table>
+        </div>
+    </section>
 </div>

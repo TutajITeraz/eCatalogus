@@ -32,6 +32,7 @@ from indexerapp import ai_tools_common
 from indexerapp.signals import ensure_env_superuser
 from indexerapp.zotero_service import import_zotero_items, list_zotero_collection_items
 from indexerapp.views import get_obj_dictionary
+from indexerapp.csv_import import CONTENT as CONTENT_IMPORT_SPEC
 
 
 class EnvSuperuserBootstrapTests(TestCase):
@@ -1287,9 +1288,10 @@ class ManuscriptUUIDLookupViewTests(TestCase):
 		response = self.client.get(reverse('content_csv_export_uuid', kwargs={'manuscript_uuid': manuscript.uuid}))
 
 		self.assertEqual(response.status_code, 200)
-		self.assertIn('content_export.csv', response['Content-Disposition'])
-		self.assertIn('manuscript_uuid', response.content.decode())
-		self.assertIn(str(manuscript.uuid), response.content.decode())
+		self.assertIn('CSV_manuscript_content.csv', response['Content-Disposition'])
+		header = response.content.decode().splitlines()[0]
+		self.assertEqual(header.split(','), [col.name for col in CONTENT_IMPORT_SPEC.columns])
+		self.assertIn('csv row', response.content.decode())
 
 	def test_content_csv_export_legacy_int_route_is_unavailable(self):
 		with self.assertRaises(NoReverseMatch):
@@ -1340,7 +1342,7 @@ class ManuscriptUUIDLookupViewTests(TestCase):
 		)
 
 		self.assertEqual(response.status_code, 200)
-		self.assertJSONEqual(response.content, {'info': 'success'})
+		self.assertEqual(response.json()['info'], 'success')
 		self.assertTrue(Content.objects.filter(manuscript_uuid=manuscript, formula_text='Imported text').exists())
 
 	def test_content_import_rejects_legacy_manuscript_id_payload(self):
@@ -1417,7 +1419,7 @@ class ManuscriptUUIDLookupViewTests(TestCase):
 		)
 
 		self.assertEqual(response.status_code, 200)
-		self.assertJSONEqual(response.content, {'info': 'success'})
+		self.assertEqual(response.json()['info'], 'success')
 		self.assertTrue(Clla.objects.filter(manuscript_uuid=manuscript, clla_no='CLLA 1').exists())
 
 	def test_delete_content_uuid_route_accepts_manuscript_uuid(self):
@@ -3027,3 +3029,280 @@ class CantusRiteNamesImportTests(TestCase):
 
 		self.assertEqual(response.status_code, 200, response.content)
 		self.assertEqual([row['cantus_feast_code'] for row in response.json()['results']], ['16059000'])
+
+
+class DigitalPagesLogicTests(SimpleTestCase):
+	def test_label_position_foliation(self):
+		from indexerapp import digital_pages as dp
+
+		self.assertEqual(dp.label_position('1r', dp.MODE_FOLIATION), 1)
+		self.assertEqual(dp.label_position('7v', dp.MODE_FOLIATION), 14)
+		self.assertEqual(dp.label_position('8r', dp.MODE_FOLIATION), 15)
+		self.assertEqual(dp.label_position('f. 7v', dp.MODE_FOLIATION), 14)
+		self.assertEqual(dp.label_position('7.2', dp.MODE_FOLIATION), 14)
+		self.assertEqual(dp.label_position('7v (0018)', dp.MODE_FOLIATION), 14)
+		self.assertEqual(dp.label_position('104', dp.MODE_FOLIATION), 207)  # quire start = recto
+		self.assertIsNone(dp.label_position('Ir', dp.MODE_FOLIATION))
+		self.assertIsNone(dp.label_position('12a', dp.MODE_FOLIATION))
+		self.assertIsNone(dp.label_position('', dp.MODE_FOLIATION))
+		self.assertEqual(dp.label_position('p. 12', dp.MODE_PAGINATION), 12)
+		self.assertIsNone(dp.label_position('7v', dp.MODE_PAGINATION))
+
+	def test_single_anchor_counts_both_ways(self):
+		from indexerapp import digital_pages as dp
+
+		mapper = dp.build_mapper([{'where': '7v', 'dpn': 24}], dp.MODE_FOLIATION)
+		self.assertEqual(mapper('7v')[0], 24)
+		self.assertEqual(mapper('8r')[0], 25)
+		self.assertEqual(mapper('1r')[0], 11)
+		self.assertEqual(mapper('151v')[0], 312)
+
+	def test_second_anchor_takes_over_from_its_leaf(self):
+		from indexerapp import digital_pages as dp
+
+		# colour chart inserted after 10v
+		mapper = dp.build_mapper([{'where': '1r', 'dpn': 3}, {'where': '11r', 'dpn': 24}], dp.MODE_FOLIATION)
+		self.assertEqual(mapper('10v')[0], 22)
+		self.assertEqual(mapper('11r')[0], 24)
+		self.assertEqual(mapper('12r')[0], 26)
+
+	def test_exact_anchor_for_unparsable_reference(self):
+		from indexerapp import digital_pages as dp
+
+		mapper = dp.build_mapper([{'where': 'plat supérieur', 'dpn': 1}, {'where': '1r', 'dpn': 5}], dp.MODE_FOLIATION)
+		self.assertEqual(mapper('plat supérieur'), (1, 'anchor'))
+		self.assertEqual(mapper('Ir'), (None, 'unparsed'))
+
+	def test_inconsistent_anchors_are_refused(self):
+		from indexerapp import digital_pages as dp
+
+		with self.assertRaises(dp.AnchorError):
+			dp.build_mapper([{'where': '7v', 'dpn': 24}, {'where': '9r', 'dpn': 20}], dp.MODE_FOLIATION)
+		with self.assertRaises(dp.AnchorError):
+			dp.build_mapper([{'where': '7v', 'dpn': 0}], dp.MODE_FOLIATION)
+
+
+class DigitalPageAssignViewTests(TestCase):
+	def setUp(self):
+		self.manuscript = Manuscripts.objects.create(
+			name='Digital pages manuscript', display_as_main=True, foliation_or_pagination='FOLIATION'
+		)
+		self.c1 = Content.objects.create(manuscript_uuid=self.manuscript, where_in_ms_from='7v', sequence_in_ms=1)
+		self.c2 = Content.objects.create(manuscript_uuid=self.manuscript, where_in_ms_from='8r', sequence_in_ms=2)
+		self.c3 = Content.objects.create(
+			manuscript_uuid=self.manuscript, where_in_ms_from='9r', sequence_in_ms=3, digital_page_number=99
+		)
+		self.layout = Layouts.objects.create(manuscript_uuid=self.manuscript, where_in_ms_from='1r', where_in_ms_to='6v')
+		self.user = get_user_model().objects.create_superuser(username='dp-admin', password='Secret123!pass')
+
+	def _post(self, payload):
+		return self.client.post(reverse('digital_pages'), data=json.dumps(payload), content_type='application/json')
+
+	def _payload(self, **extra):
+		payload = {
+			'manuscript_uuid': str(self.manuscript.uuid),
+			'mode': 'foliation',
+			'anchors': [{'where': '7v', 'dpn': 24}],
+			'tables': ['content', 'layouts'],
+		}
+		payload.update(extra)
+		return payload
+
+	def test_requires_authentication(self):
+		response = self.client.get(reverse('digital_pages'), {'overview': 1})
+		self.assertEqual(response.status_code, 401)
+
+	def test_simulation_writes_nothing(self):
+		self.client.force_login(self.user)
+		response = self._post(self._payload(action='simulate'))
+		self.assertEqual(response.status_code, 200)
+		data = response.json()
+		by_where = {r['where_from']: r for r in data['rows']}
+		self.assertEqual(by_where['8r']['new_dpn'], 25)
+		self.assertEqual(by_where['9r']['status'], 'keep')
+		self.assertEqual(by_where['1r']['new_dpn'], 11)
+		self.c1.refresh_from_db()
+		self.assertIsNone(self.c1.digital_page_number)
+
+	def test_apply_fills_empty_keeps_existing_and_restores(self):
+		self.client.force_login(self.user)
+		self.assertEqual(self._post(self._payload(action='apply')).status_code, 400)  # confirm missing
+
+		response = self._post(self._payload(action='apply', confirm=True))
+		self.assertEqual(response.status_code, 200)
+		data = response.json()
+		self.assertEqual(data['written'], 3)
+		for obj, expected in ((self.c1, 24), (self.c2, 25), (self.c3, 99), (self.layout, 11)):
+			obj.refresh_from_db()
+			self.assertEqual(obj.digital_page_number, expected)
+
+		# saving the layout again must not wipe the page (no Content row on 1r)
+		self.layout.comments = 'checked'
+		self.layout.save()
+		self.layout.refresh_from_db()
+		self.assertEqual(self.layout.digital_page_number, 11)
+
+		response = self._post({'action': 'restore', 'manuscript_uuid': str(self.manuscript.uuid), 'previous': data['previous']})
+		self.assertEqual(response.json()['restored'], 3)
+		self.c1.refresh_from_db()
+		self.layout.refresh_from_db()
+		self.assertIsNone(self.c1.digital_page_number)
+		self.assertIsNone(self.layout.digital_page_number)
+
+	def test_overwrite_replaces_existing(self):
+		self.client.force_login(self.user)
+		self._post(self._payload(action='apply', confirm=True, overwrite=True))
+		self.c3.refresh_from_db()
+		self.assertEqual(self.c3.digital_page_number, 27)
+
+	def test_overview_lists_missing(self):
+		self.client.force_login(self.user)
+		data = self.client.get(reverse('digital_pages'), {'overview': 1}).json()
+		entry = next(m for m in data['manuscripts'] if m['uuid'] == str(self.manuscript.uuid))
+		self.assertEqual(entry['with_where'], 4)
+		self.assertEqual(entry['with_dpn'], 1)
+
+
+@override_settings(ETL_ROLE='master', ETL_SELF_PEER_ID='ecatalogus', ETL_CANONICAL_MASTER_ID='ecatalogus')
+class CsvImportTests(TestCase):
+	"""The Data import page: spec-driven CSV import (indexerapp.csv_import)."""
+
+	def setUp(self):
+		self.user = get_user_model().objects.create_superuser('csv-import', 'csv-import@example.com', 'secret')
+		self.client.force_login(self.user)
+		self.contributor = Contributors.objects.create(first_name='Ada', last_name='Importer')
+		self.manuscript = Manuscripts.objects.create(name='Import target')
+		self.collecta = ContentFunctions.objects.create(name='Collecta')
+
+	def post(self, url_name, rows, **options):
+		response = self.client.post(
+			reverse(url_name), data=json.dumps({'rows': rows, **options}), content_type='application/json',
+		)
+		self.assertEqual(response.status_code, 200)
+		return response.json()
+
+	def content_rows(self, *rows):
+		return [{'where_in_ms_from': '1r', 'formula_text_from_ms': 'text', **row} for row in rows]
+
+	def test_spec_and_template_describe_the_same_columns(self):
+		spec = self.client.get(reverse('import_spec')).json()
+		content = next(table for table in spec['tables'] if table['key'] == 'Content')
+		template = self.client.get(reverse('import_template', kwargs={'table': 'Content'})).content.decode()
+
+		self.assertEqual(template.strip().split(','), [col['name'] for col in content['columns']])
+		self.assertTrue(content['needs_manuscript'])
+		self.assertIn('ORIGINAL', next(c for c in content['columns'] if c['name'] == 'original_or_added')['choices'])
+		self.assertEqual(self.client.get(reverse('import_template', kwargs={'table': 'Nope'})).status_code, 404)
+
+	def test_content_import_resolves_names_and_attributes_the_contributor(self):
+		result = self.post('content_import', self.content_rows(
+			{'function_id': 'collecta', 'rubric_sequence': '3', 'original_or_added': 'added', 'proper_texts': 'yes'},
+		), manuscript_uuid=str(self.manuscript.uuid), contributor=str(self.contributor.uuid))
+
+		self.assertEqual(result['info'], 'success', result)
+		row = Content.objects.get(manuscript_uuid=self.manuscript)
+		self.assertEqual(row.function_uuid_id, self.collecta.uuid)
+		self.assertEqual(row.rubric_sequence, 3)  # legacy column name of the old sample file
+		self.assertEqual(row.original_or_added, 'ADDED')
+		self.assertTrue(row.proper_texts)
+		self.assertEqual(row.data_contributor_uuid_id, self.contributor.uuid)
+
+	def test_content_import_is_all_or_nothing_and_reports_every_bad_row(self):
+		result = self.post('content_import', self.content_rows(
+			{'function_id': 'Collecta'},
+			{'function_id': 'No such function'},
+			{'sequence_in_ms': 'x'},
+		), manuscript_uuid=str(self.manuscript.uuid))
+
+		self.assertTrue(result['info'].startswith('error'))
+		self.assertEqual(len(result['errors']), 2)
+		self.assertIn('row 2', result['errors'][0])
+		self.assertIn('row 3', result['errors'][1])
+		self.assertFalse(Content.objects.filter(manuscript_uuid=self.manuscript).exists())
+
+	def test_dry_run_checks_without_writing(self):
+		result = self.post('content_import', self.content_rows({}, {}), manuscript_uuid=str(self.manuscript.uuid), dry_run=True)
+
+		self.assertEqual(result['info'], 'success')
+		self.assertEqual(result['created'], 2)
+		self.assertFalse(Content.objects.filter(manuscript_uuid=self.manuscript).exists())
+
+	def test_music_notation_is_added_to_the_manuscript_once(self):
+		MusicNotationNames.objects.create(name='Gothic notation')
+		self.post('content_import', self.content_rows(
+			{'music_notation_id': 'Gothic notation'}, {'music_notation_id': 'gothic notation'},
+		), manuscript_uuid=str(self.manuscript.uuid))
+
+		notations = ManuscriptMusicNotations.objects.filter(manuscript_uuid=self.manuscript)
+		self.assertEqual(notations.count(), 1)
+		self.assertEqual(Content.objects.filter(music_notation_uuid=notations.get()).count(), 2)
+
+	def test_exported_file_can_be_edited_and_imported_back_as_an_update(self):
+		bibliography = Bibliography.objects.create(title='Edition', shortname='GrH')
+		edition = EditionContent.objects.create(bibliography_uuid=bibliography, feast_rubric_sequence=12, subsequence=1, page=5)
+		original = Content.objects.create(
+			manuscript_uuid=self.manuscript, where_in_ms_from='2v', formula_text='old',
+			function_uuid=self.collecta, edition_index_uuid=edition,
+		)
+
+		export = self.client.get(reverse('content_csv_export_uuid', kwargs={'manuscript_uuid': self.manuscript.uuid}))
+		rows = list(csv.DictReader(StringIO(export.content.decode())))
+		rows[0]['formula_text_from_ms'] = 'new'
+
+		result = self.post('content_import', rows, manuscript_uuid=str(self.manuscript.uuid), use_uuids=True)
+
+		self.assertEqual((result['info'], result['created'], result['updated']), ('success', 0, 1), result)
+		original.refresh_from_db()
+		self.assertEqual(original.formula_text, 'new')
+		self.assertEqual(original.edition_index_uuid_id, edition.uuid)
+		self.assertEqual(original.function_uuid_id, self.collecta.uuid)
+		self.assertEqual(Content.objects.filter(manuscript_uuid=self.manuscript).count(), 1)
+
+	def test_update_refuses_a_row_of_another_manuscript(self):
+		other = Content.objects.create(manuscript_uuid=Manuscripts.objects.create(name='Other'), where_in_ms_from='1r')
+
+		result = self.post('content_import', self.content_rows({'uuid': str(other.uuid)}),
+			manuscript_uuid=str(self.manuscript.uuid), use_uuids=True)
+
+		self.assertIn('belongs to another manuscript', result['errors'][0])
+
+	def test_manuscripts_import_stores_lookups_as_uuid_relations(self):
+		dating = TimeReference.objects.create(time_description='XV in', century_from=15, century_to=15, year_from=1400, year_to=1425)
+		place = Places.objects.create(repository_today_eng='Jagiellonian Library')
+		script = ScriptNames.objects.create(name='Gothic textualis')
+
+		result = self.post('manuscripts_import', [{
+			'name': 'Imported codex', 'dating': 'xv in', 'contemporary_repository_place': 'Jagiellonian Library',
+			'main_script': 'Gothic textualis', 'decorated': 'yes', 'foliation_or_pagination': 'foliation',
+			'how_many_quires': '12', 'id': '999',
+		}], contributor=str(self.contributor.uuid))
+
+		self.assertEqual(result['info'], 'success', result)
+		ms = Manuscripts.objects.get(name='Imported codex')
+		self.assertNotEqual(ms.pk, 999)  # ids from the file never overwrite existing manuscripts
+		self.assertEqual(ms.dating_uuid_id, dating.uuid)
+		self.assertEqual(ms.contemporary_repository_place_uuid_id, place.uuid)
+		self.assertEqual(ms.main_script_uuid_id, script.uuid)
+		self.assertEqual(ms.foliation_or_pagination, 'FOLIATION')
+		self.assertTrue(ms.decorated)
+		self.assertEqual(ms.data_contributor_uuid_id, self.contributor.uuid)
+
+	def test_edition_content_and_rite_names_imports_store_uuid_relations(self):
+		bibliography = Bibliography.objects.create(title='Edition', shortname='GrH')
+		section = Sections.objects.create(name='Sanctoral')
+
+		edition = self.post('editioncontent_import', [{'bibliography_id': 'GrH', 'feast_rubric_sequence': '1.5', 'function': 'Collecta'}])
+		rites = self.post('ritenames_import', [{'name': 'Spiritus Sanctus', 'section': 'sanctoral', 'votive': 'no'}])
+
+		self.assertEqual((edition['info'], rites['info']), ('success', 'success'), (edition, rites))
+		entry = EditionContent.objects.get(bibliography_uuid=bibliography)
+		self.assertEqual(entry.function_uuid_id, self.collecta.uuid)
+		rite = RiteNames.objects.get(name='Spiritus Sanctus')
+		self.assertEqual(rite.section_uuid_id, section.uuid)
+		self.assertFalse(rite.votive)
+
+	def test_text_longer_than_the_column_is_reported(self):
+		result = self.post('content_import', self.content_rows({'biblical_reference': 'x' * 40}),
+			manuscript_uuid=str(self.manuscript.uuid))
+
+		self.assertIn('too long', result['errors'][0])

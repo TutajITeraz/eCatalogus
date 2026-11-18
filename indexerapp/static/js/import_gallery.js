@@ -44,12 +44,12 @@ function import_gallery_init() {
         drop.addEventListener('dragover', (e) => { 
             e.preventDefault(); 
             e.stopPropagation();
-            drop.classList.add('bg-gray-100'); 
+            drop.classList.add('is-dragover'); 
         });
         drop.addEventListener('dragleave', (e) => { 
             e.preventDefault(); 
             e.stopPropagation();
-            drop.classList.remove('bg-gray-100'); 
+            drop.classList.remove('is-dragover'); 
         });
         drop.addEventListener('drop', handleDropGallery);
     }
@@ -71,7 +71,7 @@ function import_gallery_init() {
 function handleDropGallery(e) {
     e.preventDefault();
     e.stopPropagation();
-    document.getElementById('drop-area').classList.remove('bg-gray-100');
+    document.getElementById('drop-area').classList.remove('is-dragover');
     
     const dt = e.dataTransfer;
     const files = dt.files;
@@ -98,9 +98,9 @@ function handleFiles(fileList) {
             
             const img = document.createElement('img');
             img.src = e.target.result;
-            img.style.height = '30px';
+            img.style.height = '64px';
             img.style.width = 'auto';
-            img.className = 'rounded shadow-sm border border-gray-300 object-cover';
+            img.style.borderRadius = '4px'; img.style.border = '1px solid #e0d3c7';
             img.title = f.name;
             
             div.appendChild(img);
@@ -121,7 +121,9 @@ function uploadSelectedFiles() {
     const csrfToken = getCookie('csrftoken');
     const form = new FormData();
     window.appendManuscriptSelectorToFormData(form, gallerySelectedMs);
-    
+
+    // Images are stored in upload order and the gallery lists them that way.
+    galleryFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     for (let i = 0; i < galleryFiles.length; i++) {
         form.append('images', galleryFiles[i]);
     }
