@@ -1,12 +1,19 @@
-"""CSV import for the "Data import" page (``/static/page.html?p=importer``).
+"""CSV import and export for the "Data import" page (``/static/page.html?p=importer``).
 
 One declarative description per importable table (:data:`TABLES`) drives
 everything the importer needs, so the pieces cannot drift apart again:
 
 * the server-side parser (:func:`run_import`),
+* the CSV export of one manuscript's rows (:func:`export_csv`), which writes
+  every value the way the parser reads it back, so a downloaded file can be
+  edited in a spreadsheet and uploaded again with "update existing rows",
 * the downloadable CSV templates (``/import/template/<table>/``),
 * the column reference and the file-type detection in the browser
   (``/import/spec/``).
+
+Content, Manuscripts and the vocabularies have hand-written descriptions; the
+other tables attached to a manuscript (calendar, quires, decoration, hands ...)
+are described from their model fields by :func:`_manuscript_table`.
 
 An import is all-or-nothing: rows are written inside one transaction that is
 rolled back when any row fails, and every problem found is reported (with its
@@ -32,24 +39,40 @@ from django.db import IntegrityError, transaction
 
 from .models import (
     Bibliography,
+    Binding,
+    Calendar,
     ChantDifferentia,
     ChantMode,
     Clla,
+    Codicology,
+    Condition,
     Content,
     ContentFunctions,
     Contributors,
     Day,
+    Decoration,
     EditionContent,
     Formulas,
     Genre,
     Layer,
+    Layouts,
     LiturgicalGenres,
+    ManuscriptBibliography,
+    ManuscriptBindingComponents,
+    ManuscriptBindingDecorations,
+    ManuscriptBindingMaterials,
+    ManuscriptGenres,
+    ManuscriptHands,
     Manuscripts,
     ManuscriptMusicNotations,
+    ManuscriptWatermarks,
     MassHour,
     Melody,
+    MSProjects,
     MusicNotationNames,
+    Origins,
     Places,
+    Provenance,
     Quires,
     RiteNames,
     ScriptNames,
@@ -93,6 +116,7 @@ class Col:
     allow_pk: bool = True              # for ref: accept a legacy numeric id
     aliases: tuple = ()
     example: str = ''
+    export_field: str | None = None    # for ref: attribute written by the export before trying ``fields``
 
 
 @dataclass(frozen=True)
@@ -110,6 +134,16 @@ class TableSpec:
     supports_update: bool = False      # "update existing rows by uuid"
     main_only: bool = False            # shared vocabulary, editable on the eCatalogus master only
     ignored: tuple = ()                # columns found in old files / exports, silently skipped
+    generic: bool = False              # imported through the shared ``/import/table/<key>/`` endpoint
+
+    @property
+    def exportable(self):
+        """Rows belong to one manuscript, so they can be downloaded per manuscript."""
+        return self.needs_manuscript or any(col.kind == 'manuscript' for col in self.columns)
+
+    @property
+    def import_path(self):
+        return f'import/table/{self.key}/' if self.generic else f'{self.endpoint}/'
 
     def column(self, name):
         for col in self.columns:
@@ -150,7 +184,7 @@ CONTENT = TableSpec(
         Col('rubric_sequence_in_the_MS', 'int', 'Order of the rite within the manuscript.',
             target='rubric_sequence', aliases=('rubric_sequence',), example='1'),
         _ref('formula_id', Formulas, [], 'Formula from the Orations index: its id (as shown in the index) or UUID.',
-             target='formula_uuid_id', example='2471'),
+             target='formula_uuid_id', example='2471', export_field='id'),
         Col('formula_text_from_ms', 'text', 'Text (incipit) as written in the manuscript.', target='formula_text',
             example='Deus qui hodiernam diem'),
         Col('similarity_by_user', 'choice', 'How the text relates to the edition: 0 = not in the editions, 0.5 = paraphrase, 1 = exact match.',
@@ -373,8 +407,11 @@ CLLA = TableSpec(
     model=Clla,
     endpoint='clla_import',
     permission='add_clla',
-    ignored=('id', 'uuid', 'entry_date', 'authors', 'data_contributor'),
+    supports_update=True,
+    ignored=('id', 'entry_date', 'authors', 'data_contributor'),
     columns=(
+        Col('uuid', 'uuid', 'Only for "update existing rows": the UUID of an existing row (as in a downloaded export). '
+                            'Leave empty to add a new row.'),
         Col('manuscript_uuid', 'manuscript', 'UUID of the manuscript (shown on the manuscript page).', required=True,
             target='manuscript_uuid_id'),
         Col('clla_no', 'text', 'CLLA number.', example='1'),
@@ -387,8 +424,142 @@ CLLA = TableSpec(
     ),
 )
 
+# ----------------------------------------------------------- tables of one manuscript
+
+UUID_HELP = ('Only for "update existing rows": the UUID of an existing row (as in a downloaded export). '
+             'Leave empty to add a new row.')
+
+#: Columns that mean the same in every table attached to a manuscript.
+COMMON_HELP = {
+    'where_in_ms_from': ('Folio or page where it starts, e.g. 1r, 12v or 34.', '1r'),
+    'where_in_ms_to': ('Folio or page where it ends.', '2v'),
+    'digital_page_number': ('Number of the image in the digital copy showing where_in_ms_from. '
+                            'Can be filled in later with the "Digital page numbers" tool.', ''),
+    'sequence_in_ms': ('Position in the manuscript (1, 2, 3 ...).', '1'),
+    'comment': ('Free comment.', ''),
+    'comments': ('Free comment.', ''),
+}
+
+#: Fields a related row is named by, tried in this order (default: name / short_name / title).
+REF_NAME_FIELDS = {
+    Places: PLACE_NAME_FIELDS,
+    TimeReference: ('time_description',),
+    Bibliography: ('shortname', 'title'),
+    LiturgicalGenres: ('title',),
+}
+
+#: Never offered as columns: bookkeeping, files, values computed on save.
+AUTO_SKIPPED = ('id', 'uuid', 'manuscript_uuid', 'entry_date', 'data_contributor_uuid', 'authors')
+
+FIELD_KINDS = {
+    'CharField': 'text', 'TextField': 'text',
+    'IntegerField': 'int', 'PositiveIntegerField': 'int', 'PositiveSmallIntegerField': 'int',
+    'SmallIntegerField': 'int', 'BigIntegerField': 'int',
+    'DecimalField': 'decimal', 'FloatField': 'float',
+    'BooleanField': 'bool', 'NullBooleanField': 'bool',
+}
+
+
+def _ref_name_fields(model):
+    if model in REF_NAME_FIELDS:
+        return REF_NAME_FIELDS[model]
+    names = {f.name for f in model._meta.concrete_fields}
+    return tuple(name for name in ('name', 'short_name', 'title') if name in names)
+
+
+def _auto_column(field):
+    """A :class:`Col` for one model field, or ``None`` when it is not offered."""
+    label = str(field.verbose_name)
+    custom_label = label.replace(' ', '_').lower() != field.name.lower()
+    help_text, example = COMMON_HELP.get(field.name, ((label[:1].upper() + label[1:] + '.') if custom_label else '', ''))
+
+    if field.many_to_one:
+        model = field.related_model
+        name = field.name[:-5] if field.name.endswith('_uuid') else field.name
+        fields = _ref_name_fields(model)
+        if fields:
+            what = ' / '.join(fields)
+            help_text = f'{model._meta.verbose_name_plural.capitalize()}: {what} as in that list (or its UUID).'
+        else:
+            help_text = f'UUID of the {model._meta.verbose_name} row (as in its own export).'
+        return Col(name, 'ref', help_text, target=field.attname, model=model, fields=fields, example='')
+
+    kind = FIELD_KINDS.get(field.get_internal_type())
+    if kind is None:
+        return None
+    if field.choices:
+        kind = 'choice'
+    if kind == 'bool':
+        help_text = (help_text + ' ' if help_text else '') + 'yes / no.'
+    required = not field.null and not field.has_default() and kind in ('int', 'decimal', 'float', 'choice')
+    return Col(field.name, kind, help_text, required=required, example=example)
+
+
+def _manuscript_table(model, key, label, description, skip=()):
+    """Describe a table attached to a manuscript from its model fields."""
+    columns = [Col('uuid', 'uuid', UUID_HELP)]
+    skipped = set(AUTO_SKIPPED) | set(skip)
+    files = []
+    for field in model._meta.concrete_fields:
+        if field.name in skipped or field.primary_key:
+            continue
+        if field.get_internal_type() in ('FileField', 'ImageField'):
+            files.append(field.name)
+            continue
+        col = _auto_column(field)
+        if col is not None:
+            columns.append(col)
+    has_contributor = any(f.name == 'data_contributor_uuid' for f in model._meta.concrete_fields)
+    return TableSpec(
+        key=key,
+        label=label,
+        description=description + ' Every row is attached to the manuscript you choose below.',
+        model=model,
+        endpoint='table_import',
+        permission=f'add_{model._meta.model_name}',
+        needs_manuscript=True,
+        needs_contributor=has_contributor,
+        contributor_target='data_contributor_uuid_id' if has_contributor else None,
+        supports_update=True,
+        generic=True,
+        ignored=('id', 'manuscript_uuid', 'manuscript_id', 'entry_date', 'authors', 'data_contributor',
+                 'data_contributor_uuid', *skip, *files),
+        columns=tuple(columns),
+    )
+
+
+MANUSCRIPT_TABLES = (
+    _manuscript_table(Calendar, 'Calendar', 'Calendar', 'The calendar entries of one manuscript, one per day.',
+                      skip=('aureus_numerus_roman',)),
+    _manuscript_table(Quires, 'Quires', 'Quires', 'The quires (gatherings) of one manuscript.'),
+    _manuscript_table(Decoration, 'Decoration', 'Decoration', 'Initials, borders and other decoration.'),
+    _manuscript_table(Layouts, 'Layouts', 'Layouts', 'Page layouts (columns, lines, ruling).'),
+    _manuscript_table(ManuscriptHands, 'ManuscriptHands', 'Hands', 'The scribal hands and where they write.'),
+    _manuscript_table(ManuscriptMusicNotations, 'ManuscriptMusicNotations', 'Music notation',
+                      'The music notations and where they are used.'),
+    _manuscript_table(ManuscriptWatermarks, 'ManuscriptWatermarks', 'Watermarks', 'Watermarks found in the paper.'),
+    _manuscript_table(Origins, 'Origins', 'Origins', 'Date and place of origin.'),
+    _manuscript_table(Provenance, 'Provenance', 'Provenance', 'Where the manuscript was over time.'),
+    _manuscript_table(Codicology, 'Codicology', 'Codicology', 'Physical description of the writing support.'),
+    _manuscript_table(Condition, 'Condition', 'Condition', 'State of preservation.'),
+    _manuscript_table(Binding, 'Binding', 'Binding', 'The binding.'),
+    _manuscript_table(ManuscriptBindingMaterials, 'ManuscriptBindingMaterials', 'Binding materials',
+                      'Materials of the binding.'),
+    _manuscript_table(ManuscriptBindingDecorations, 'ManuscriptBindingDecorations', 'Binding decorations',
+                      'Decoration of the binding.'),
+    _manuscript_table(ManuscriptBindingComponents, 'ManuscriptBindingComponents', 'Binding components',
+                      'Components of the binding.'),
+    _manuscript_table(ManuscriptGenres, 'ManuscriptGenres', 'Liturgical genres (of the manuscript)',
+                      'The liturgical genres the manuscript belongs to.'),
+    _manuscript_table(ManuscriptBibliography, 'ManuscriptBibliography', 'Bibliography (of the manuscript)',
+                      'Bibliography entries cited for the manuscript.'),
+    _manuscript_table(MSProjects, 'MSProjects', 'Projects (of the manuscript)', 'Projects the manuscript belongs to.'),
+)
+
+
 TABLES = {spec.key: spec for spec in (
-    CONTENT, MANUSCRIPTS, BIBLIOGRAPHY, CLLA, EDITION_CONTENT, FORMULAS, RITE_NAMES, TIME_REFERENCE, PLACES,
+    CONTENT, *MANUSCRIPT_TABLES, MANUSCRIPTS, BIBLIOGRAPHY, CLLA, EDITION_CONTENT, FORMULAS, RITE_NAMES,
+    TIME_REFERENCE, PLACES,
 )}
 
 
@@ -421,6 +592,8 @@ def spec_payload(main_writes_allowed):
             'description': spec.description,
             'needs_manuscript': spec.needs_manuscript,
             'needs_contributor': spec.needs_contributor,
+            'exportable': spec.exportable,
+            'import_path': spec.import_path,
             'supports_update': spec.supports_update,
             'main_only': spec.main_only,
             'writable_here': main_writes_allowed or not spec.main_only,
@@ -511,6 +684,8 @@ class _Run:
             if col.required:
                 self.error(row_no, col.name, 'a value is required')
                 return False, None
+            if model_field is not None and not model_field.null and getattr(model_field, 'has_default', lambda: False)():
+                return True, model_field.get_default()
             if col.kind == 'text' and model_field is not None and not model_field.null:
                 return True, ''
             return True, None
@@ -560,8 +735,10 @@ class _Run:
 
         if kind == 'choice':
             choices = [str(value) for value, _label in (model_field.choices or [])]
+            # "0,5": a decimal comma, as spreadsheets in many locales (and some old rows) write it.
+            candidates = {text.lower(), text.replace(',', '.').lower()}
             for value, label in (model_field.choices or []):
-                if text.lower() in (str(value).lower(), str(label).lower()):
+                if candidates & {str(value).lower(), str(label).lower()}:
                     return True, value
             self.error(row_no, col.name, f'"{text}" is not allowed; use one of: {", ".join(choices)}')
             return False, None
@@ -752,3 +929,112 @@ def run_import(spec, rows, *, manuscript_selector=None, contributor_selector=Non
 
     unknown = sorted({key for row in rows for key in row} - known - set(spec.ignored))
     return {'created': created, 'updated': updated, 'rows': len(rows), 'ignored_columns': unknown}
+
+
+# --------------------------------------------------------------------------- export
+
+RELATION_KINDS = ('ref', 'manuscript', 'music_notation', 'edition_index')
+
+#: Rows are written in manuscript order: the first of these fields the table has, then ``id``.
+EXPORT_ORDER = ('sequence_in_ms', 'sequence_of_the_quire', 'timeline_sequence', 'month', 'day')
+
+
+def _relation_name(col):
+    target = col.target or col.name
+    return target[:-3] if target.endswith('_id') else target
+
+
+class _Exporter:
+    """Writes the cells of one table the way :class:`_Run` reads them back.
+
+    A related row is written by name only when that name resolves to exactly
+    this row again on import (names are not unique in every vocabulary, and a
+    short name such as ``1`` may also be read as a legacy id); otherwise its
+    UUID is written, which always does.
+    """
+
+    def __init__(self, spec, manuscript):
+        self.spec = spec
+        self.run = _Run(spec)
+        self.context = {'row': {}, 'manuscript': manuscript, 'contributor_uuid': None}
+        self._labels = {}
+
+    def cell(self, instance, col):
+        if col.kind == 'uuid':
+            return instance.uuid
+        if col.kind in RELATION_KINDS:
+            related = getattr(instance, _relation_name(col), None)
+            return '' if related is None else self.label(col, related)
+        value = getattr(instance, col.target or col.name, None)
+        if value is None:
+            return ''
+        if col.kind == 'bool':
+            return 'yes' if value else 'no'
+        return value
+
+    def label(self, col, related):
+        key = (col.name, related.pk)
+        if key not in self._labels:
+            self._labels[key] = self._label(col, related)
+        return self._labels[key]
+
+    def _candidates(self, col, related):
+        if col.kind == 'ref':
+            names = ((col.export_field,) if col.export_field else ()) + tuple(col.fields)
+            return [getattr(related, name, None) for name in names]
+        if col.kind == 'edition_index':
+            return [str(related)]
+        if col.kind == 'music_notation':
+            manuscript = self.context['manuscript']
+            name = related.music_notation_name_uuid
+            # Reading a notation name may add the notation to the manuscript - only offer
+            # names that already resolve to a notation of this very manuscript.
+            if name is None or manuscript is None or related.manuscript_uuid_id != manuscript.uuid:
+                return []
+            return [name.name]
+        return []
+
+    def _label(self, col, related):
+        for candidate in self._candidates(col, related):
+            if _blank(candidate):
+                continue
+            reported = len(self.run.errors)
+            ok, value = self.run.read(0, col, candidate, self.context)
+            del self.run.errors[reported:]
+            if ok and value == related.uuid:
+                return candidate
+        return '' if related.uuid is None else str(related.uuid)
+
+
+def export_queryset(spec, manuscript):
+    model = spec.model
+    field_names = {f.name for f in model._meta.concrete_fields}
+    related = set()
+    for col in spec.columns:
+        if col.kind in RELATION_KINDS:
+            related.add(_relation_name(col))
+        if col.kind == 'edition_index':
+            related.add(f'{_relation_name(col)}__bibliography_uuid')
+        if col.kind == 'music_notation':
+            related.add(f'{_relation_name(col)}__music_notation_name_uuid')
+    order = [name for name in EXPORT_ORDER if name in field_names] + ['id']
+    return model.objects.filter(manuscript_uuid=manuscript.uuid).select_related(*sorted(related)).order_by(*order)
+
+
+def export_csv(spec, manuscript, out):
+    """Write the rows of ``spec`` that belong to ``manuscript`` to the text stream ``out``.
+
+    The header is the import template of the table, so the file can be edited
+    and uploaded again ("update existing rows" matches the rows by uuid).
+    Returns the number of rows written.
+    """
+    if not spec.exportable:
+        raise ValueError(f'{spec.key} rows do not belong to a manuscript')
+    exporter = _Exporter(spec, manuscript)
+    writer = csv.writer(out)
+    writer.writerow([col.name for col in spec.columns])
+    count = 0
+    for instance in export_queryset(spec, manuscript).iterator(chunk_size=500):
+        writer.writerow([exporter.cell(instance, col) for col in spec.columns])
+        count += 1
+    return count

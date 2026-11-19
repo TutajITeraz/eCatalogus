@@ -1289,7 +1289,7 @@ class ManuscriptUUIDLookupViewTests(TestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertIn('CSV_manuscript_content.csv', response['Content-Disposition'])
-		header = response.content.decode().splitlines()[0]
+		header = response.content.decode('utf-8-sig').splitlines()[0]
 		self.assertEqual(header.split(','), [col.name for col in CONTENT_IMPORT_SPEC.columns])
 		self.assertIn('csv row', response.content.decode())
 
@@ -3306,3 +3306,133 @@ class CsvImportTests(TestCase):
 			manuscript_uuid=str(self.manuscript.uuid))
 
 		self.assertIn('too long', result['errors'][0])
+
+	# -- export of every table attached to a manuscript
+
+	def export_rows(self, table):
+		response = self.client.get(reverse('table_csv_export_uuid', kwargs={'table': table, 'manuscript_uuid': self.manuscript.uuid}))
+		self.assertEqual(response.status_code, 200)
+		return list(csv.DictReader(StringIO(response.content.decode('utf-8-sig'))))
+
+	def test_every_table_of_a_manuscript_is_exportable_with_its_template_header(self):
+		from indexerapp import csv_import
+
+		for spec in csv_import.TABLES.values():
+			if not spec.exportable:
+				continue
+			response = self.client.get(reverse('table_csv_export_uuid', kwargs={'table': spec.key, 'manuscript_uuid': self.manuscript.uuid}))
+			self.assertEqual(response.status_code, 200, spec.key)
+			header = response.content.decode('utf-8-sig').splitlines()[0]
+			self.assertEqual(header, csv_import.template_csv(spec).strip(), spec.key)
+		self.assertEqual(self.client.get(reverse('table_csv_export_uuid', kwargs={'table': 'Formulas', 'manuscript_uuid': self.manuscript.uuid})).status_code, 404)
+
+	def test_calendar_export_can_be_edited_and_imported_back_as_an_update(self):
+		rank = FeastRanks.objects.create(name='feast')
+		rite = RiteNames.objects.create(name='Nativitas Domini')
+		entry = Calendar.objects.create(
+			manuscript_uuid=self.manuscript, where_in_ms_from='1r', month=12, day=25, latin_name='VIII kal. Ian.',
+			feast_name='Nativitas', feast_rank_uuid=rank, rubric_name_standarized_uuid=rite, rubricated=True,
+			littera_dominicalis='b', aureus_numerus=3,
+		)
+		Calendar.objects.create(manuscript_uuid=Manuscripts.objects.create(name='Other'), latin_name='x', feast_name='x', littera_dominicalis='a')
+
+		rows = self.export_rows('Calendar')
+
+		self.assertEqual(len(rows), 1)
+		self.assertEqual((rows[0]['feast_rank'], rows[0]['rubric_name_standarized'], rows[0]['rubricated']), ('feast', 'Nativitas Domini', 'yes'))
+		self.assertNotIn('aureus_numerus_roman', rows[0])
+		rows[0]['feast_name'] = 'Nativitas Domini nostri'
+		rows[0]['rubricated'] = 'no'
+
+		result = self.client.post(
+			reverse('table_import', kwargs={'table': 'Calendar'}),
+			data=json.dumps({'rows': rows, 'manuscript_uuid': str(self.manuscript.uuid), 'contributor': str(self.contributor.uuid), 'use_uuids': True}),
+			content_type='application/json').json()
+
+		self.assertEqual((result['info'], result['created'], result['updated']), ('success', 0, 1), result)
+		entry.refresh_from_db()
+		self.assertEqual((entry.feast_name, entry.rubricated, entry.feast_rank_uuid_id, entry.aureus_numerus_roman), ('Nativitas Domini nostri', False, rank.uuid, 'III'))
+		self.assertEqual(Calendar.objects.filter(manuscript_uuid=self.manuscript).count(), 1)
+
+	def test_quires_are_exported_in_order_and_required_columns_are_checked(self):
+		Quires.objects.create(manuscript_uuid=self.manuscript, sequence_of_the_quire=2, type_of_the_quire='binion', where_in_ms_from='9r')
+		Quires.objects.create(manuscript_uuid=self.manuscript, sequence_of_the_quire=1, type_of_the_quire='quaternion', where_in_ms_from='1r')
+
+		rows = self.export_rows('Quires')
+		self.assertEqual([row['sequence_of_the_quire'] for row in rows], ['1', '2'])
+
+		response = self.client.post(reverse('table_import', kwargs={'table': 'Quires'}), data=json.dumps({
+			'rows': [{'where_in_ms_from': '17r', 'type_of_the_quire': 'ternion'}],
+			'manuscript_uuid': str(self.manuscript.uuid), 'contributor': str(self.contributor.uuid),
+		}), content_type='application/json')
+		self.assertIn('sequence_of_the_quire', response.json()['errors'][0])
+
+	def test_an_ambiguous_name_is_exported_as_uuid(self):
+		plain = DecorationTypes.objects.create(name='Initials')
+		# A name made of digits is read back as a legacy id first - here the id of "Initials".
+		numeric = DecorationTypes.objects.create(name=str(plain.pk))
+		Decoration.objects.create(manuscript_uuid=self.manuscript, where_in_ms_from='1r', decoration_type_uuid=plain)
+		Decoration.objects.create(manuscript_uuid=self.manuscript, where_in_ms_from='2r', decoration_type_uuid=numeric)
+
+		rows = self.export_rows('Decoration')
+
+		self.assertEqual(rows[0]['decoration_type'], 'Initials')
+		self.assertEqual(rows[1]['decoration_type'], str(numeric.uuid))
+
+	def test_generic_import_endpoint_only_serves_tables_of_a_manuscript(self):
+		self.assertEqual(self.client.post(reverse('table_import', kwargs={'table': 'Formulas'}), data='[]', content_type='application/json').status_code, 404)
+		self.client.logout()
+		self.assertEqual(self.client.post(reverse('table_import', kwargs={'table': 'Calendar'}), data='[]', content_type='application/json').status_code, 401)
+
+
+class AdminListFilterTests(TestCase):
+	"""Sidebar filters of the admin change lists (indexerapp.admin_filters / admin_filter_sets)."""
+
+	def setUp(self):
+		self.client.force_login(get_user_model().objects.create_superuser('filters', 'filters@example.com', 'secret'))
+		self.early = TimeReference.objects.create(time_description='XI', century_from=11, century_to=11, year_from=1001, year_to=1100)
+		self.late = TimeReference.objects.create(time_description='XV', century_from=15, century_to=15, year_from=1401, year_to=1500)
+		self.script = ScriptNames.objects.create(name='Caroline minuscule')
+		self.ms_early = Manuscripts.objects.create(name='Early codex', dating_uuid=self.early, decorated=True, how_many_quires=10)
+		self.ms_late = Manuscripts.objects.create(name='Late codex', dating_uuid=self.late, decorated=False, how_many_quires=30)
+		ManuscriptHands.objects.create(manuscript_uuid=self.ms_early, script_name_uuid=self.script, sequence_in_ms=1, is_main_text=True)
+		ManuscriptHands.objects.create(manuscript_uuid=self.ms_early, script_name_uuid=self.script, sequence_in_ms=2, is_main_text=True)
+
+	def names(self, **params):
+		response = self.client.get(reverse('admin:indexerapp_manuscripts_changelist'), params)
+		self.assertEqual(response.status_code, 200)
+		return sorted(ms.name for ms in response.context['cl'].result_list)
+
+	def test_every_registered_filter_set_renders(self):
+		from indexerapp.admin_filter_sets import FILTERS
+
+		for model in FILTERS:
+			response = self.client.get(reverse(f'admin:indexerapp_{model._meta.model_name}_changelist'))
+			self.assertEqual(response.status_code, 200, model.__name__)
+
+	def test_manuscripts_filters_combine(self):
+		self.assertEqual(self.names(f_dating_uuid_century_min='10', f_dating_uuid_century_max='12'), ['Early codex'])
+		self.assertEqual(self.names(f_dating_uuid_year_min='1450'), ['Late codex'])
+		self.assertEqual(self.names(f_how_many_quires_min='20'), ['Late codex'])
+		self.assertEqual(self.names(f_decorated='no'), ['Late codex'])
+		self.assertEqual(self.names(f_id=f'{self.ms_late.pk}, 999990-999999'), ['Late codex'])
+		self.assertEqual(self.names(f_name='early'), ['Early codex'])
+
+	def test_lookup_through_a_reverse_relation_does_not_duplicate_rows(self):
+		self.assertEqual(self.names(f_ms_hands_script_name_uuid=str(self.script.uuid)), ['Early codex'])
+		self.assertEqual(self.names(f_n_main_hands_min='2'), ['Early codex'])
+		self.assertEqual(self.names(f_ms_hands_script_name_uuid=f'{self.script.uuid},not-a-uuid', f_decorated='no'), [])
+
+	def test_select2_lookup_returns_uuids_and_needs_staff(self):
+		url = reverse('admin-filter-lookup', kwargs={'app_label': 'indexerapp', 'model_name': 'scriptnames'})
+		data = self.client.get(url, {'term': 'carol'}).json()
+		self.assertEqual(data['results'], [{'id': str(self.script.uuid), 'text': 'Caroline minuscule'}])
+		self.client.logout()
+		self.assertEqual(self.client.get(url).status_code, 302)
+
+	def test_formulas_can_be_found_by_id(self):
+		formula = Formulas.objects.create(id=4242, co_no='12', text='Deus qui')
+		response = self.client.get(reverse('admin:indexerapp_formulas_changelist'), {'q': '4242'})
+		self.assertEqual(list(response.context['cl'].result_list), [formula])
+		response = self.client.get(reverse('admin:indexerapp_formulas_changelist'), {'f_id': '4240-4250'})
+		self.assertEqual(list(response.context['cl'].result_list), [formula])

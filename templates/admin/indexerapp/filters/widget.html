@@ -1,0 +1,29 @@
+{% load i18n %}
+<details data-filter-title="{{ title }}" class="lp-filter{% if spec.is_active %} is-active{% endif %}"{% if spec.is_active %} open{% endif %}>
+  <summary>{% blocktranslate with filter_title=title %} By {{ filter_title }} {% endblocktranslate %}</summary>
+  {% if spec.widget == 'links' %}
+  <ul>
+    {% for choice in choices %}
+    <li{% if choice.selected %} class="selected"{% endif %}><a href="{{ choice.query_string|iriencode }}">{{ choice.display }}</a></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="lp-filter-body" data-lp-filter="{{ spec.widget }}" data-params="{{ spec.param_names }}">
+    {% if spec.widget == 'range' %}
+      <input type="number" step="{{ spec.step }}" placeholder="min" aria-label="{{ title }} min" data-param="f_{{ spec.slug }}_min">
+      <span>–</span>
+      <input type="number" step="{{ spec.step }}" placeholder="max" aria-label="{{ title }} max" data-param="f_{{ spec.slug }}_max">
+    {% elif spec.widget == 'text' %}
+      <input type="text" placeholder="{{ spec.placeholder }}" aria-label="{{ title }}" data-param="f_{{ spec.slug }}">
+    {% elif spec.widget == 'lookup' %}
+      <select multiple data-param="f_{{ spec.slug }}" data-url="{{ spec.lookup_url }}" aria-label="{{ title }}">
+        {% for option in spec.selected_options %}<option value="{{ option.id }}" selected>{{ option.text }}</option>{% endfor %}
+      </select>
+    {% endif %}
+    <div class="lp-filter-actions">
+      {% if spec.widget != 'lookup' %}<button type="button" class="button lp-apply">Apply</button>{% endif %}
+      {% if spec.is_active %}{% for choice in choices %}<a href="{{ choice.query_string|iriencode }}" class="lp-clear">clear</a>{% endfor %}{% endif %}
+    </div>
+  </div>
+  {% endif %}
+</details>

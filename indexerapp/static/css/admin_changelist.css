@@ -1,0 +1,122 @@
+/* Admin change lists: scrollable result table with a sticky header,
+   a column show/hide menu and resizable columns (js/admin_changelist.js). */
+
+/* The table scrolls inside its own box, so the horizontal scrollbar sits at
+   the bottom of the viewport instead of below the last of 100 rows. */
+#changelist-form .results {
+    overflow: auto;
+    max-height: max(320px, calc(100vh - 140px));
+}
+
+#changelist-form .results #result_list thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+/* ---- column tools bar ---- */
+.lp-col-tools {
+    position: relative;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 0;
+}
+
+.lp-col-tools .lp-col-btn {
+    font-size: 0.8125rem;
+    padding: 4px 10px;
+    cursor: pointer;
+}
+
+.lp-col-tools .lp-col-hint {
+    color: var(--body-quiet-color);
+    font-size: 0.75rem;
+}
+
+.lp-col-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 20;
+    min-width: 240px;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 8px 10px;
+    background: var(--body-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.lp-col-menu[hidden] { display: none; }
+
+.lp-col-menu label {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 2px 0;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.lp-col-menu .lp-col-menu-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--hairline-color);
+    font-size: 0.75rem;
+}
+
+/* ---- resizable columns ---- */
+#result_list thead th .lp-col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 7px;
+    cursor: col-resize;
+    user-select: none;
+    z-index: 3;
+}
+
+#result_list thead th .lp-col-resizer:hover,
+#result_list thead th .lp-col-resizer.is-dragging {
+    background: var(--link-fg);
+    opacity: 0.35;
+}
+
+body.lp-col-resizing,
+body.lp-col-resizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+}
+
+/* Once a column has been resized the table switches to fixed layout:
+   cells keep their set width and wrap or clip what does not fit. */
+#result_list.lp-fixed {
+    table-layout: fixed;
+}
+
+#result_list.lp-fixed th,
+#result_list.lp-fixed td {
+    box-sizing: border-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+#result_list.lp-fixed thead th .text,
+#result_list.lp-fixed thead th .text a,
+#result_list.lp-fixed thead th .text span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#result_list.lp-fixed td input,
+#result_list.lp-fixed td select,
+#result_list.lp-fixed td textarea {
+    max-width: 100%;
+    box-sizing: border-box;
+}

@@ -1,0 +1,9 @@
+/* Admin sidebar filters (indexerapp/admin_filters.py). */
+#changelist-filter .lp-filter-body { padding: 4px 15px 10px; }
+#changelist-filter .lp-filter-body input[type=number] { width: 42%; box-sizing: border-box; }
+#changelist-filter .lp-filter-body input[type=text] { width: 100%; box-sizing: border-box; }
+#changelist-filter .lp-filter-body .select2-container { max-width: 100%; }
+#changelist-filter .lp-filter-actions { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+#changelist-filter .lp-filter-actions .button { padding: 4px 10px; }
+#changelist-filter .lp-filter.is-active > summary { font-weight: 700; color: var(--link-fg); }
+#changelist-filter .lp-clear { font-size: 0.85em; }

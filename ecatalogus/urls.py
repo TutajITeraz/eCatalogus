@@ -15,6 +15,7 @@ Including another URLconf
 """
 from django.apps import apps
 from django.contrib import admin
+from indexerapp import admin_filters
 from django.urls import include,path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from etlapp import urls as etl_urls
@@ -179,6 +180,7 @@ urlpatterns = [
     path('api/schema/', SpectacularAPIView.as_view(), name='api-schema'),
     path('api/schema/swagger/', SpectacularSwaggerView.as_view(url_name='api-schema'), name='api-schema-swagger'),
     path('admin/etl-sync/', admin.site.admin_view(ETLAdminSyncView.as_view()), name='admin-etl-sync'),
+    path('admin/filter-lookup/<str:app_label>/<str:model_name>/', admin_filters.lookup_view, name='admin-filter-lookup'),
     path('admin/', admin.site.urls),
     path("data-browser/", include("data_browser.urls")),
     path('', views.Index.as_view(), name='index'),
@@ -299,6 +301,7 @@ urlpatterns = [
     path('timereference_import/', views.TimeReferenceImportView.as_view(), name='timereference_import'),
     path('places_import/', views.PlacesImportView.as_view(), name='places_import'),
     path('clla_import/', views.CllaImportView.as_view(), name='clla_import'),
+    path('import/table/<str:table>/', views.ManuscriptTableImportView.as_view(), name='table_import'),
 
     path('bibliography_export/', views.BibliographyExportView.as_view(), name="bibliography_export"),
     path('bibliography_print/', views.BibliographyPrintView.as_view(), name="bibliography_print"),
@@ -318,6 +321,7 @@ urlpatterns = [
     path('api/etl/', include((etl_urls, 'etlapp'), namespace='etl')),
 
     path('export/content/by-uuid/<uuid:manuscript_uuid>/', views.ContentCSVExportView.as_view(), name='content_csv_export_uuid'),
+    path('export/table/<str:table>/by-uuid/<uuid:manuscript_uuid>/', views.ManuscriptTableCSVExportView.as_view(), name='table_csv_export_uuid'),
     path('delete/content/by-uuid/<uuid:manuscript_uuid>/', views.DeleteContentView.as_view(), name='delete_content_uuid'),
     
     path('delete/tradition-formulas/<int:tradition_id>/', views.DeleteTraditionFromFormulaView.as_view(), name='delete_tradition_from_formula'),

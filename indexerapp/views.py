@@ -3071,6 +3071,23 @@ class FormulasImportView(EditorRequiredMixin, MainMasterOnlyMixin, _CsvImportVie
     main_subject = 'The formulas vocabulary'
 
 
+class ManuscriptTableImportView(EditorRequiredMixin, _CsvImportView):
+    """``/import/table/<table>/`` - the tables attached to a manuscript that share one endpoint.
+
+    The permission is the ``add_<model>`` of the table named in the URL.
+    """
+
+    def dispatch(self, request, *args, **kwargs):
+        from . import csv_import
+
+        spec = csv_import.TABLES.get(kwargs.get('table'))
+        if spec is None or not spec.generic:
+            raise Http404('Unknown table')
+        self.table = spec.key
+        self.required_permissions = (spec.permission,)
+        return super().dispatch(request, *args, **kwargs)
+
+
 class ImportSpecView(View):
     """``/import/spec/`` - the column reference of every importable table."""
 
@@ -3853,86 +3870,40 @@ class ManuscriptTEI(TemplateView):
 
 
 
-class ContentCSVExportView(View):
-    """Content of one manuscript as CSV in the importer's own format.
+class ManuscriptTableCSVExportView(View):
+    """Rows of one table that belong to one manuscript, as CSV in the importer's own format.
 
-    The header is the Content import template, so a downloaded file can be
-    edited and uploaded again ("update existing rows" matches it by uuid).
-    Related rows are written the way the importer reads them - by name.
+    ``/export/table/<table>/by-uuid/<manuscript uuid>/`` for every table of
+    :mod:`indexerapp.csv_import` attached to a manuscript (content, calendar,
+    quires, decoration ...). The header is the import template, so a
+    downloaded file can be edited and uploaded again ("update existing rows"
+    matches it by uuid). Related rows are written the way the importer reads
+    them - by name, or by UUID where a name would be ambiguous.
     """
 
-    def get(self, request, manuscript_uuid):
-        from .csv_import import CONTENT
+    table = None
 
+    def get(self, request, manuscript_uuid, table=None):
+        from . import csv_import
+
+        spec = csv_import.TABLES.get(table or self.table)
+        if spec is None or not spec.exportable:
+            raise Http404('Unknown table')
         manuscript = _resolve_object_by_uuid_or_pk(Manuscripts, manuscript_uuid)
-        contents = (
-            Content.objects.filter(manuscript_uuid=manuscript)
-            .select_related(
-                'formula_uuid', 'rubric_uuid', 'function_uuid', 'subfunction_uuid', 'liturgical_genre_uuid',
-                'section_uuid', 'subsection_uuid', 'quire_uuid', 'edition_index_uuid__bibliography_uuid',
-                'music_notation_uuid__music_notation_name_uuid', 'layer_uuid', 'mass_hour_uuid', 'genre_uuid',
-                'season_month_uuid', 'week_uuid', 'day_uuid', 'chant_mode_uuid', 'chant_differentia_uuid', 'melody_uuid',
-            )
-            .order_by('sequence_in_ms', 'id')
-        )
-
-        def attr(obj, name):
-            value = getattr(obj, name, None) if obj is not None else None
-            return '' if value is None else value
-
-        def yes_no(value):
-            return '' if value is None else ('yes' if value else 'no')
 
         response = HttpResponse(content_type='text/csv; charset=utf-8')
         filename = re.sub(r'[^A-Za-z0-9_.-]+', '_', manuscript.name or 'manuscript').strip('_') or 'manuscript'
-        response['Content-Disposition'] = f'attachment; filename="{filename}_content.csv"'
-
-        writer = csv.writer(response)
-        writer.writerow([col.name for col in CONTENT.columns])
-        for c in contents:
-            notation = c.music_notation_uuid
-            values = {
-                'uuid': c.uuid,
-                'sequence_in_ms': c.sequence_in_ms,
-                'where_in_ms_from': foliation(c.where_in_ms_from),
-                'where_in_ms_to': foliation(c.where_in_ms_to),
-                'digital_page_number': c.digital_page_number,
-                'rubric_name_from_ms': c.rubric_name_from_ms,
-                'subrubric_name_from_ms': c.subrubric_name_from_ms,
-                'rubric_id': attr(c.rubric_uuid, 'name'),
-                'rubric_sequence_in_the_MS': c.rubric_sequence,
-                'formula_id': attr(c.formula_uuid, 'id'),
-                'formula_text_from_ms': c.formula_text,
-                'similarity_by_user': c.similarity_by_user,
-                'original_or_added': c.original_or_added,
-                'function_id': attr(c.function_uuid, 'name'),
-                'subfunction_id': attr(c.subfunction_uuid, 'name'),
-                'liturgical_genre_id': attr(c.liturgical_genre_uuid, 'title'),
-                'section_id': attr(c.section_uuid, 'name'),
-                'subsection_id': attr(c.subsection_uuid, 'name'),
-                'music_notation_id': attr(notation.music_notation_name_uuid, 'name') if notation else '',
-                'quire_id': attr(c.quire_uuid, 'uuid'),
-                'edition_index': str(c.edition_index_uuid) if c.edition_index_uuid else '',
-                'edition_subindex': c.edition_subindex,
-                'biblical_reference': c.biblical_reference,
-                'reference_to_other_items': c.reference_to_other_items,
-                'comments': c.comments,
-                'layer': attr(c.layer_uuid, 'short_name'),
-                'mass_hour': attr(c.mass_hour_uuid, 'short_name'),
-                'genre': attr(c.genre_uuid, 'short_name'),
-                'season_month': attr(c.season_month_uuid, 'short_name'),
-                'week': attr(c.week_uuid, 'short_name'),
-                'day': attr(c.day_uuid, 'short_name'),
-                'proper_texts': yes_no(c.proper_texts),
-                'cantus_id': c.cantus_id,
-                'chant_mode': attr(c.chant_mode_uuid, 'short_name'),
-                'chant_differentia': attr(c.chant_differentia_uuid, 'short_name'),
-                'melody': c.melody,
-                'melody_id': attr(c.melody_uuid, 'melody_id'),
-            }
-            writer.writerow(['' if values.get(col.name) is None else values.get(col.name) for col in CONTENT.columns])
-
+        response['Content-Disposition'] = f'attachment; filename="{filename}_{spec.key.lower()}.csv"'
+        # The BOM makes Excel open the file as UTF-8; the importer strips it again.
+        response.write('\ufeff')
+        csv_import.export_csv(spec, manuscript, response)
         return response
+
+
+class ContentCSVExportView(ManuscriptTableCSVExportView):
+    """The old ``/export/content/by-uuid/<uuid>/`` address."""
+
+    table = 'Content'
 
 
 

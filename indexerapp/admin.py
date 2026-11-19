@@ -1802,6 +1802,44 @@ def _enable_uuid_lookup_in_admin():
         setattr(model_admin, '_uuid_lookup_enabled', True)
 
 
+def _install_filters():
+    """Sidebar filters of every change list (defined table by table in admin_filter_sets).
+
+    They replace the ``list_filter`` written in the classes above, and the
+    change list gets select2 plus the small script behind the filter inputs.
+    """
+    from .admin_filters import FilterMediaMixin
+    from .admin_filter_sets import FILTERS, SEARCH_BY_ID
+
+    filter_media = forms.Media(FilterMediaMixin.Media)
+    for model, model_admin in admin.site._registry.items():
+        filters = FILTERS.get(model)
+        if filters is None:
+            continue
+        model_admin.list_filter = list(filters)
+
+        admin_class = type(model_admin)
+        if not getattr(admin_class, '_lp_filter_media', False):
+            original_media = admin_class.media
+
+            def media(self, _original=original_media):
+                return _original.fget(self) + filter_media
+
+            admin_class.media = property(media)
+            admin_class._lp_filter_media = True
+
+        if model in SEARCH_BY_ID:
+            search_fields = list(getattr(model_admin, 'search_fields', ()) or ())
+            if '=id' not in search_fields:
+                model_admin.search_fields = ['=id'] + search_fields
+
+    # Formulas were searchable by text only.
+    formulas_admin = admin.site._registry.get(Formulas)
+    if formulas_admin is not None and 'co_no' not in formulas_admin.search_fields:
+        formulas_admin.search_fields = list(formulas_admin.search_fields) + ['co_no']
+
+
+_install_filters()
 _ensure_uuid_visible_in_admin()
 _enable_uuid_lookup_in_admin()
 

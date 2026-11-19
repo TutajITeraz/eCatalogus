@@ -1,6 +1,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js" crossorigin="anonymous"></script>
-<script src="/static/js/importer.js?v=20261118"></script>
+<script src="/static/js/importer.js?v=20261119"></script>
 
 <div x-init="importer_init()" class="imp" id="importer">
     <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
@@ -13,7 +13,7 @@
     <nav class="imp-tools" aria-label="Import tools">
         <a class="imp-tool is-current" href="#csv-import">
             <strong>CSV import</strong>
-            <span>Manuscript content, manuscripts, bibliography and vocabularies from a .csv file.</span>
+            <span>Manuscript content, calendar, quires and every other table of a manuscript; manuscripts, bibliography and vocabularies.</span>
             <em>On this page ↓</em>
         </a>
         <a class="imp-tool" href="/static/page.html?p=catalogue_parser">
@@ -109,9 +109,9 @@
         <div class="imp-hidden" id="imp-update-field" style="margin-top:14px">
             <label class="imp-check">
                 <input type="checkbox" id="imp-use-uuids">
-                <span><b>Update existing rows</b> - rows whose <code>uuid</code> matches existing content of this manuscript are
-                    updated instead of added. Use this for a file you downloaded with “Download content as CSV” and edited.
-                    Rows without a uuid are added as new.</span>
+                <span><b>Update existing rows</b> - rows whose <code>uuid</code> matches an existing row of this manuscript are
+                    updated instead of added. Use this for a file you downloaded with “Download as CSV” in the manuscript tools
+                    below and edited. Only the columns present in the file are changed; rows without a uuid are added as new.</span>
             </label>
         </div>
         <p class="imp-muted imp-hidden" id="imp-no-target">This data type needs no manuscript or contributor.</p>
@@ -136,22 +136,27 @@
     </section>
 
     <!-- ================================================================ manuscript tools -->
-    <h2 class="imp-section-title caudex-bold" id="ms-tools">Manuscript content tools</h2>
-    <p class="imp-section-lead">Work on the content that is already in the database. Deleting and assigning need a superuser account.</p>
+    <h2 class="imp-section-title caudex-bold" id="ms-tools">Manuscript tools</h2>
+    <p class="imp-section-lead">Work on the data that is already in the database. Deleting and assigning need a superuser account.</p>
 
     <div class="imp-two">
         <section class="imp-card">
             <h2>Manuscript</h2>
-            <p class="imp-sub">Choose a manuscript to export or delete its content.</p>
+            <p class="imp-sub">Choose a manuscript to export one of its tables or delete its content.</p>
             <div class="imp-field">
                 <label for="tools-ms">Manuscript</label>
                 <select id="tools-ms"></select>
             </div>
+            <div class="imp-field" style="margin-top:10px">
+                <label for="tools-export-table">Table</label>
+                <select id="tools-export-table"></select>
+            </div>
             <div class="imp-actions">
-                <button class="imp-btn secondary" id="tools-export" disabled>Download content as CSV</button>
+                <button class="imp-btn secondary" id="tools-export" disabled>Download as CSV</button>
                 <button class="imp-btn danger" id="tools-delete" disabled>Delete all content…</button>
             </div>
-            <p class="imp-hint" style="margin-top:8px">The CSV uses the import format: edit it and upload it above with “Update existing rows”.</p>
+            <p class="imp-hint" style="margin-top:8px">The CSV uses the import format of the chosen table: edit it in a spreadsheet
+                and upload it above with “Update existing rows” to make bulk corrections.</p>
         </section>
 
         <section class="imp-card">

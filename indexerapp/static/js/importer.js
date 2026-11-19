@@ -110,18 +110,26 @@ function impRenderTableInfo() {
 }
 
 function impDetectTable(fields) {
+    // Score = known columns minus foreign ones; a tie (small tables share column names
+    // such as "genre" or "where_in_ms_from") goes to the table whose columns the file covers best.
     let best = null;
     let bestScore = 0;
+    let bestCoverage = 0;
     Object.values(IMP.tables).forEach((table) => {
         const known = impKnownColumns(table);
         const ignored = new Set(table.ignored || []);
         let score = 0;
+        let matched = 0;
         fields.forEach((field) => {
+            if (known.has(field)) matched += 1;
             if (known.has(field) && field !== 'uuid') score += 2;
-            else if (ignored.has(field)) score += 0;
+            else if (ignored.has(field) || field === 'uuid') score += 0;
             else score -= 1;
         });
-        if (score > bestScore) { bestScore = score; best = table.key; }
+        const coverage = matched / table.columns.length;
+        if (score > bestScore || (score === bestScore && score > 0 && coverage > bestCoverage)) {
+            bestScore = score; bestCoverage = coverage; best = table.key;
+        }
     });
     return best;
 }
@@ -235,7 +243,8 @@ function impCheckValue(col, value) {
         case 'float': return /^-?\d+([.,]\d+)?$/.test(value) ? null : `"${value}" is not a number`;
         case 'bool': return /^(yes|no|y|n|true|false|1|0|tak|nie)$/i.test(value) ? null : `"${value}" - use yes or no`;
         case 'choice':
-            return (col.choices || []).some((c) => c.toLowerCase() === value.toLowerCase())
+            // A decimal comma ("0,5") is accepted as the server accepts it.
+            return (col.choices || []).some((c) => [value, value.replace(',', '.')].some((v) => c.toLowerCase() === v.toLowerCase()))
                 ? null : `"${value}" is not allowed; use one of: ${(col.choices || []).join(', ')}`;
         case 'uuid':
         case 'manuscript':
@@ -323,14 +332,10 @@ async function impSend(dryRun) {
     result.dataset.keep = '1';
     result.innerHTML = `<p class="imp-spinner">${dryRun ? 'Checking' : 'Importing'} ${IMP.rows.length} rows… do not close this page.</p>`;
 
-    const endpoint = { Content: 'content_import', Manuscripts: 'manuscripts_import', Bibliography: 'bibliography_import',
-        EditionContent: 'editioncontent_import', Formulas: 'formulas_import', RiteNames: 'ritenames_import',
-        TimeReference: 'timereference_import', Places: 'places_import', Clla: 'clla_import' }[table.key];
-
     let payload = null;
     let status = 0;
     try {
-        const response = await fetch(pageRoot + `/${endpoint}/`, {
+        const response = await fetch(pageRoot + `/${table.import_path}`, {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': impGetCookie('csrftoken') },
@@ -361,7 +366,7 @@ async function impSend(dryRun) {
         } else {
             IMP.done = true;
             let link = '';
-            if (table.key === 'Content' && IMP.manuscript) {
+            if (table.needs_manuscript && IMP.manuscript) {
                 link = ` <a href="/static/page.html?p=manuscript&manuscript_uuid=${encodeURIComponent(IMP.manuscript.id)}" style="font-weight:600;color:inherit">Open the manuscript →</a>`;
             }
             result.innerHTML = impNote('ok', `<b>Imported.</b> ${counts.join(', ')}.${link}${ignored}`);
@@ -410,7 +415,7 @@ const IMP_TOOLS = { manuscript: null, tradition: null };
 function impToolsRefresh() {
     const hasMs = !!IMP_TOOLS.manuscript;
     const hasTr = !!IMP_TOOLS.tradition;
-    impEl('tools-export').disabled = !hasMs;
+    impEl('tools-export').disabled = !hasMs || !impEl('tools-export-table').value;
     impEl('tools-delete').disabled = !hasMs;
     impEl('tools-untradition').disabled = !hasTr;
     impEl('tools-assign').disabled = !(hasMs && hasTr);
@@ -464,8 +469,14 @@ window.importer_init = async function () {
     IMP.spec.tables.forEach((table) => { IMP.tables[table.key] = table; });
     IMP.table = IMP.spec.tables[0].key;
 
-    impEl('imp-table').innerHTML = IMP.spec.tables.map((table) =>
-        `<option value="${impEscape(table.key)}">${impEscape(table.label)}${table.writable_here ? '' : ' (eCatalogus only)'}</option>`).join('');
+    const option = (table) =>
+        `<option value="${impEscape(table.key)}">${impEscape(table.label)}${table.writable_here ? '' : ' (eCatalogus only)'}</option>`;
+    const perMs = IMP.spec.tables.filter((t) => t.needs_manuscript);
+    const other = IMP.spec.tables.filter((t) => !t.needs_manuscript);
+    impEl('imp-table').innerHTML = `<optgroup label="Data of one manuscript">${perMs.map(option).join('')}</optgroup>`
+        + `<optgroup label="Catalogue and vocabularies">${other.map(option).join('')}</optgroup>`;
+    impEl('tools-export-table').innerHTML = IMP.spec.tables.filter((t) => t.exportable)
+        .map((t) => `<option value="${impEscape(t.key)}">${impEscape(t.label)}</option>`).join('');
     impEl('imp-table').addEventListener('change', (e) => {
         IMP.table = e.target.value;
         impRenderTableInfo();
@@ -500,12 +511,14 @@ window.importer_init = async function () {
     // manuscript tools
     impSelect2('#tools-ms', '/manuscripts-autocomplete/', 'Search for a manuscript', (value) => { IMP_TOOLS.manuscript = value; impToolsRefresh(); });
     impSelect2('#tools-tradition', '/traditions-autocomplete/', 'Search for a tradition', (value) => { IMP_TOOLS.tradition = value; impToolsRefresh(); });
+    impEl('tools-export-table').addEventListener('change', impToolsRefresh);
     impEl('tools-export').addEventListener('click', () => {
-        window.location.href = pageRoot + `/export/content/by-uuid/${encodeURIComponent(IMP_TOOLS.manuscript.id)}/`;
+        const table = impEl('tools-export-table').value;
+        window.location.href = pageRoot + `/export/table/${encodeURIComponent(table)}/by-uuid/${encodeURIComponent(IMP_TOOLS.manuscript.id)}/`;
     });
     impEl('tools-delete').addEventListener('click', () => {
         const name = IMP_TOOLS.manuscript.text;
-        if (!confirm(`Delete ALL content of “${name}”?\n\nThis cannot be undone. Download the content as CSV first if you may need it.`)) return;
+        if (!confirm(`Delete ALL content of “${name}”?\n\nThis cannot be undone. Download the content as CSV first (table “Manuscript content”) if you may need it.`)) return;
         impToolAction(pageRoot + `/delete/content/by-uuid/${encodeURIComponent(IMP_TOOLS.manuscript.id)}/`, 'DELETE',
             (d) => `Deleted ${d.deleted_count} content rows of “${name}”.`, 'Could not delete the content');
     });
