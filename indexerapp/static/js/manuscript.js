@@ -2859,8 +2859,9 @@ manuscript_init = function () {
       const state = miradorInstance.store.getState();
       const windowId = Object.keys(state.windows)[0]; // Pobierz pierwszy identyfikator okna
 
-      var action = Mirador.actions.setCanvas(windowId, canvasId);
-      miradorInstance.store.dispatch(action);
+      // Mirador 3 exposes action creators under Mirador.actions, Mirador 4 at the top level.
+      const setCanvas = (Mirador.actions && Mirador.actions.setCanvas) || Mirador.setCanvas;
+      miradorInstance.store.dispatch(setCanvas(windowId, canvasId));
     }
 
     window.goToCanvasById = goToCanvasById;

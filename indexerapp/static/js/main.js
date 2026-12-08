@@ -290,7 +290,7 @@ function loadPageScript(pageName) {
 
     const script = document.createElement('script');
     script.id = scriptId;
-    script.src = `${pageRoot}/static/js/${pageName}.js?v=20260616c`;
+    script.src = `${pageRoot}/static/js/${pageName}.js?v=20261208`;
     script.async = false;
     document.head.appendChild(script);
 }
