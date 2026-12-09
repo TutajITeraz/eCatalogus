@@ -201,6 +201,27 @@ class ApiV1ReadTests(ApiTestCase):
 
         self.assertEqual(response.json()['count'], 1)
 
+    def test_manuscript_list_filters_by_doi(self):
+        self.manuscript.doi = 'https://doi.org/10.12345/ms.42'
+        self.manuscript.save()
+        Manuscripts.objects.create(name='Without DOI', display_as_main=True)
+
+        self.manuscript.refresh_from_db()
+        self.assertEqual(self.manuscript.doi, '10.12345/ms.42')
+
+        url = reverse('apiv1:manuscript-list')
+        by_doi = self.client.get(url, {'doi': 'doi:10.12345/MS.42'}).json()
+        self.assertEqual([r['uuid'] for r in by_doi['results']], [str(self.manuscript.uuid)])
+        self.assertEqual(by_doi['results'][0]['doi_url'], 'https://doi.org/10.12345/ms.42')
+
+        with_doi = self.client.get(url, {'has_doi': 'true'}).json()
+        self.assertEqual(with_doi['count'], 1)
+        without_doi = self.client.get(url, {'has_doi': 'false'}).json()
+        self.assertNotIn(str(self.manuscript.uuid), [r['uuid'] for r in without_doi['results']])
+
+        searched = self.client.get(url, {'search': 'https://doi.org/10.12345/ms'}).json()
+        self.assertEqual(searched['count'], 1)
+
     def test_package_export_resolves_uuids_to_labels(self):
         response = self.client.get(
             reverse('apiv1:manuscript-package', kwargs={'manuscript_uuid': self.manuscript.uuid})
@@ -576,6 +597,24 @@ class ApiV1ManuscriptCreationTests(ApiTestCase):
         self.assertEqual(manuscript.main_script_uuid.name, 'Textualis')
         # Must be visible to the content endpoints, which filter on this flag.
         self.assertTrue(manuscript.display_as_main)
+
+    def test_creates_manuscript_with_doi_link_stored_bare(self):
+        response = self.post({'name': 'With DOI', 'doi': 'https://doi.org/10.12345/abc-1'})
+
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Manuscripts.objects.get(name='With DOI').doi, '10.12345/abc-1')
+
+    def test_invalid_or_duplicate_doi_is_rejected(self):
+        Manuscripts.objects.create(name='Taken', doi='10.12345/taken')
+
+        bad = self.post({'name': 'Bad DOI', 'doi': 'not-a-doi'})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json()['errors'][0]['field'], 'doi')
+
+        duplicate = self.post({'name': 'Duplicate DOI', 'doi': 'doi:10.12345/taken'})
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(duplicate.json()['errors'][0]['error'], 'duplicate')
+        self.assertFalse(Manuscripts.objects.filter(name__in=['Bad DOI', 'Duplicate DOI']).exists())
 
     def test_missing_name_is_rejected(self):
         response = self.post({'shelf_mark': 'MS 13'})

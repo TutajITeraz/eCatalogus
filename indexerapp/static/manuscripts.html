@@ -181,6 +181,17 @@
                                     </div>
                                 </div>
                             </div>
+                            <div data-ui-scope="manuscriptFilters" data-ui-key="hasDoi" class="flex mx-3 mt-1 mb-4">
+                                <h2 class="w-1/2 flex items-center">Has DOI</h2>
+                                <div class="flex my-1 w-1/2">
+                                    <div class="range_input">
+                                        <input class="mr-1 h-5 w-5 bg-gray-50 cursor-pointer text-[#1895cd] border border-[#bbb]" type="checkbox" id="has_doi_true" name="has_doi_true" value="true" checked> <label for="has_doi_true">Yes</label>
+                                    </div>
+                                    <div class="range_input ml-2">
+                                        <input class="mr-1 h-5 w-5 bg-gray-50 cursor-pointer text-[#1895cd] border border-[#bbb]" type="checkbox" id="has_doi_false" name="has_doi_false" value="true" checked> <label for="has_doi_false">No</label>
+                                    </div>
+                                </div>
+                            </div>
                             <!--
                             <div class="flex mx-3 mt-1 mb-4">
                                 <h2 class="w-1/2 flex items-center">Sources</h2>
@@ -1223,6 +1234,22 @@
                 </label>
                 <label class="quick_filter_option">
                     <input type="checkbox" class="quick_filter_checkbox" name="digitized_no" id="digitized_no">
+                    <span class="quick_filter_text">no</span>
+                </label>
+            </div>
+        </div>
+
+        <div data-ui-scope="manuscriptFilters" data-ui-key="quickHasDoi" class="quick_filter_separator"></div>
+
+        <div data-ui-scope="manuscriptFilters" data-ui-key="quickHasDoi" class="quick_filter_group">
+            <span class="quick_filter_label">DOI</span>
+            <div class="quick_filter_options">
+                <label class="quick_filter_option">
+                    <input type="checkbox" class="quick_filter_checkbox" name="has_doi_yes" id="has_doi_yes">
+                    <span class="quick_filter_text">yes</span>
+                </label>
+                <label class="quick_filter_option">
+                    <input type="checkbox" class="quick_filter_checkbox" name="has_doi_no" id="has_doi_no">
                     <span class="quick_filter_text">no</span>
                 </label>
             </div>

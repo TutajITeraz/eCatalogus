@@ -296,8 +296,44 @@ async function getTEIUrl() {
   return getManuscriptEndpoint("manuscript_tei/");
 }
 
+function getManuscriptDoi(info) {
+  const doi = info && info.doi;
+  return doi && doi !== "-" && doi !== "None" ? String(doi) : "";
+}
+
+function getDoiUrl(doi) {
+  return "https://doi.org/" + encodeURI(doi);
+}
+
+function renderDoiLink(doi) {
+  return doi
+    ? '<a href="' + escapeHtml(getDoiUrl(doi)) + '" target="_blank" rel="noopener">' + escapeHtml(getDoiUrl(doi)) + "</a>"
+    : "";
+}
+
+// "How to cite" text for a manuscript that has a DOI; empty string otherwise.
+async function getCitationHtml() {
+  const info = (await getMSInfo()).manuscript;
+  const doi = getManuscriptDoi(info);
+  if (!doi) return "";
+
+  const clean = (value) => (value && value !== "-" && value !== "None" ? String(value) : "");
+  const authors = Array.isArray(info.authors) ? info.authors.filter(Boolean).join(", ") : clean(info.authors);
+  const repository = clean(info.contemporary_repository_place);
+  const shelfmark = clean(info.shelf_mark);
+  const holding = [repository, shelfmark].filter(Boolean).join(", ");
+  const siteName = (window.SITE_CONFIG && window.SITE_CONFIG.siteName) || document.title || "";
+
+  const parts = [];
+  if (authors) parts.push(escapeHtml(authors));
+  parts.push("<i>" + escapeHtml(clean(info.name)) + "</i>" + (holding ? " (" + escapeHtml(holding) + ")" : ""));
+  if (siteName) parts.push(escapeHtml(siteName));
+  return parts.join(", ") + ". " + renderDoiLink(doi);
+}
+
 async function getMSInfoFiltered() {
   var info = (await getMSInfo()).manuscript;
+  const doi = getManuscriptDoi(info);
 
   var infoCod = (await getCodicologyInfo()).info;
   const sourceProjectLink =
@@ -325,6 +361,7 @@ async function getMSInfoFiltered() {
       contemporary_repository: info.contemporary_repository_place,
       shelf_mark: info.shelf_mark,
       rism_id: info.rism_id,
+      ...(doi ? { doi: renderDoiLink(doi) } : {}),
       foreign_id: info.foreign_id,
       shelf_mark: info.shelf_mark,
       liturgical_genres: info.ms_genres.join([(separator = ", ")]),

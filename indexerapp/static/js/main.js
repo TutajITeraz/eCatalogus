@@ -427,6 +427,7 @@ const fieldProcessors = {
 const displayNames = {
     'foreign_id': foreign_id_name,    //W PL będzie "MSPL no."
     'rism_id': "RISM",
+    'doi': "DOI",
     'shelf_mark': "shelfmark"
 }
 

@@ -3430,9 +3430,94 @@ class AdminListFilterTests(TestCase):
 		self.client.logout()
 		self.assertEqual(self.client.get(url).status_code, 302)
 
+	def test_manuscripts_filter_and_search_by_doi(self):
+		self.ms_early.doi = '10.12345/early'
+		self.ms_early.save()
+		self.assertEqual(self.names(f_has_doi='yes'), ['Early codex'])
+		self.assertEqual(self.names(f_has_doi='no'), ['Late codex'])
+		self.assertEqual(self.names(f_doi='12345/ear'), ['Early codex'])
+		self.assertEqual(self.names(q='10.12345/early'), ['Early codex'])
+
 	def test_formulas_can_be_found_by_id(self):
 		formula = Formulas.objects.create(id=4242, co_no='12', text='Deus qui')
 		response = self.client.get(reverse('admin:indexerapp_formulas_changelist'), {'q': '4242'})
 		self.assertEqual(list(response.context['cl'].result_list), [formula])
 		response = self.client.get(reverse('admin:indexerapp_formulas_changelist'), {'f_id': '4240-4250'})
 		self.assertEqual(list(response.context['cl'].result_list), [formula])
+
+
+class ManuscriptDoiTests(TestCase):
+	"""DOI of a published manuscript description: stored bare, unique, searchable."""
+
+	def setUp(self):
+		self.user = get_user_model().objects.create_superuser('doi-admin', 'doi@example.com', 'secret')
+		self.client.force_login(self.user)
+
+	def test_normalize_doi_strips_link_and_prefix(self):
+		from indexerapp.models import doi_url, normalize_doi
+
+		self.assertEqual(normalize_doi(' https://doi.org/10.1234/abc '), '10.1234/abc')
+		self.assertEqual(normalize_doi('http://dx.doi.org/10.1234/abc'), '10.1234/abc')
+		self.assertEqual(normalize_doi('DOI: 10.1234/abc'), '10.1234/abc')
+		self.assertIsNone(normalize_doi('   '))
+		self.assertEqual(doi_url('10.1234/abc'), 'https://doi.org/10.1234/abc')
+		self.assertIsNone(doi_url(''))
+
+	def test_blank_dois_do_not_clash_on_unique(self):
+		Manuscripts.objects.create(name='A', doi='')
+		Manuscripts.objects.create(name='B', doi='')
+		self.assertEqual(Manuscripts.objects.filter(doi__isnull=True).count(), 2)
+
+	def test_admin_form_accepts_link_and_rejects_garbage(self):
+		from indexerapp.admin import ManuscriptsForm
+
+		form = ManuscriptsForm(data={'name': 'Codex', 'doi': 'https://doi.org/10.1234/codex', 'sync_status': 'in_preparation'})
+		self.assertTrue(form.is_valid(), form.errors)
+		self.assertEqual(form.cleaned_data['doi'], '10.1234/codex')
+
+		form = ManuscriptsForm(data={'name': 'Codex 2', 'doi': 'not a doi', 'sync_status': 'in_preparation'})
+		self.assertFalse(form.is_valid())
+		self.assertIn('doi', form.errors)
+
+	def test_csv_import_normalises_and_validates_doi(self):
+		def post(rows):
+			response = self.client.post(
+				reverse('manuscripts_import'), data=json.dumps({'rows': rows}), content_type='application/json',
+			)
+			self.assertEqual(response.status_code, 200)
+			return response.json()
+
+		result = post([{'name': 'Imported', 'doi': 'https://doi.org/10.1234/imported'}])
+		self.assertEqual(result['info'], 'success', result)
+		self.assertEqual(Manuscripts.objects.get(name='Imported').doi, '10.1234/imported')
+
+		result = post([{'name': 'Broken', 'doi': 'nope'}])
+		self.assertTrue(result['info'].startswith('error'), result)
+		self.assertFalse(Manuscripts.objects.filter(name='Broken').exists())
+
+	def test_public_list_filters_and_searches_by_doi(self):
+		with_doi = Manuscripts.objects.create(name='With', doi='10.1234/with', display_as_main=True)
+		Manuscripts.objects.create(name='Without', display_as_main=True)
+		url = reverse('manuscripts-list')
+
+		def names(**params):
+			response = self.client.get(url, {'format': 'json', **params})
+			self.assertEqual(response.status_code, 200)
+			payload = response.json()
+			rows = payload.get('data', payload.get('results', payload))
+			return sorted(row['name'] for row in rows)
+
+		self.assertEqual(names(has_doi_true='true'), ['With'])
+		self.assertEqual(names(has_doi_false='true'), ['Without'])
+		self.assertEqual(names(has_doi_true='true', has_doi_false='true'), ['With', 'Without'])
+		self.assertEqual(names(**{'search[value]': 'https://doi.org/10.1234/with'}), ['With'])
+		self.assertEqual(names(has_doi_true='true')[0], with_doi.name)
+
+	def test_ms_info_and_tei_expose_doi(self):
+		ms = Manuscripts.objects.create(name='Published', doi='10.1234/pub', display_as_main=True)
+
+		info = self.client.get(reverse('ms_info'), {'manuscript_uuid': str(ms.uuid)}).json()
+		self.assertEqual(info['manuscript']['doi'], '10.1234/pub')
+
+		tei = self.client.get('/manuscript_tei/', {'manuscript_uuid': str(ms.uuid)}).content.decode()
+		self.assertIn('<idno type="DOI">10.1234/pub</idno>', tei)

@@ -77,6 +77,8 @@ MANUSCRIPTS = [
     # Main info
     text_filter(['name', 'common_name'], 'Name'),
     text_filter(['foreign_id', 'rism_id'], 'Foreign ID / RISM'),
+    text_filter('doi', 'DOI'),
+    presence_filter('Has DOI', Q(doi__gt=''), slug='has_doi'),
     lookup_filter('ms_projects__project_uuid', Projects, 'Source project'),
     lookup_filter('ms_genres__genre_uuid', LiturgicalGenres, 'Liturgical genre'),
     lookup_filter('contemporary_repository_place_uuid', Places, 'Contemporary repository'),

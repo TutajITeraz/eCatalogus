@@ -87,7 +87,9 @@ manuscripts_init = function()
         { quick: '#music_yes', menu: '#music_notation_true' },
         { quick: '#music_no', menu: '#music_notation_false' },
         { quick: '#digitized_yes', menu: '#digitized_true' },
-        { quick: '#digitized_no', menu: '#digitized_false' }
+        { quick: '#digitized_no', menu: '#digitized_false' },
+        { quick: '#has_doi_yes', menu: '#has_doi_true' },
+        { quick: '#has_doi_no', menu: '#has_doi_false' }
     ];
 
     // Function to synchronize checkboxes
@@ -884,6 +886,8 @@ manuscripts_init = function()
     $('#music_notation_false').on( "change", processFilters );
     $('#digitized_true').on( "change", processFilters );
     $('#digitized_false').on( "change", processFilters );
+    $('#has_doi_true').on( "change", processFilters );
+    $('#has_doi_false').on( "change", processFilters );
     $('#ms_dating_min').on("change", processFilters);
     $('#ms_dating_max').on("change", processFilters);
     $('#clla_dating_min').on("change", processFilters);
@@ -1098,6 +1102,7 @@ manuscripts_init = function()
             'decoration_true', 'decoration_false',
             'music_notation_true', 'music_notation_false',
             'digitized_true', 'digitized_false',
+            'has_doi_true', 'has_doi_false',
             'foliation', 'pagination',
             'paper_leafs_true', 'paper_leafs_false',
             'watermarks_true', 'watermarks_false',
@@ -1190,6 +1195,10 @@ manuscripts_init = function()
     // Per-instance visibility of the fields shown in a table row (manuscriptTable in config.js)
     function tableField(key) {
         return window.isUiVisible ? window.isUiVisible('manuscriptTable', key) : true;
+    }
+
+    function escapeDoiHtml(value) {
+        return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     var manuscripts_table;
@@ -1369,6 +1378,7 @@ manuscripts_init = function()
                     let html = "<h3 class='ms_name'><a href='" + window.getManuscriptPageUrl(oData) + "' class='text-blue-600 hover:underline'>" + oData.rism_id + " " + (oData.name || '') + "</a></h3>"
                         + "<div class='left_script_content'>"
                         + "<div class='ms_foreign_id'><span class='mspltext'> " + (oData.contemporary_repository_place_name || '') + ":</span> "+ (oData.shelf_mark || '') + "<span class='mspltext'> (Shelfmark), </span><br /><span class='mspltext'>" + foreign_id_name + ": </span>" + (oData.foreign_id || '') + "</div>"
+                        + ((tableField('doi') && oData.doi) ? ("<div class='ms_doi'><span class='mspltext'>DOI: </span><a href='https://doi.org/" + encodeURI(oData.doi) + "' target='_blank' rel='noopener' class='text-blue-600 hover:underline'>" + escapeDoiHtml(oData.doi) + "</a></div>") : '')
                         + "<div class='ms_dating'><b>Dating: </b>" + (oData.dating || '') + "</div>"
                         + (tableField('placeOfOrigin') ? ("<div class='ms_place_of_origin'><b>Place of origin: </b>" + renderUnsurePlace(oData.place_of_origin_name || '', { unsure: oData.place_of_origin_unsure }) + "</div>") : '')
                         + (tableField('medievalProvenance') ? ("<div class='ms_place_of_origin'><b>Medieval provenance: </b>" + (oData.ms_provenance || '') + "</div>") : '')
@@ -1387,6 +1397,7 @@ manuscripts_init = function()
             },
             { "data": "uuid", "title": "UUID", visible: false },
             { "data": "rism_id", "title": "RISM ID", visible: false },
+            { "data": "doi", "title": "DOI", visible: false, "defaultContent": "" },
             { "data": "ms_provenance", "title": "Medieval Provenance", visible: false },
             { "data": "folios_no", "title": "Folios No", visible: false },
             { "data": "page_size_max_h", "title": "Page Size Max Height", visible: false },

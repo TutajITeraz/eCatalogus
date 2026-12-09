@@ -17,7 +17,7 @@ class PlainField:
 
     key: str
     attr: str
-    kind: str = 'text'  # text | trimmed (text, edges stripped, blank -> null) | int | bool
+    kind: str = 'text'  # text | trimmed (text, edges stripped, blank -> null) | int | bool | doi (bare DOI, URL prefix stripped)
 
 
 @dataclass(frozen=True)
@@ -129,6 +129,7 @@ IGNORED_INPUT_KEYS = frozenset(
 MANUSCRIPT_PLAIN_FIELDS = (
     PlainField('name', 'name'),
     PlainField('rism_id', 'rism_id'),
+    PlainField('doi', 'doi', 'doi'),
     PlainField('foreign_id', 'foreign_id'),
     PlainField('shelf_mark', 'shelf_mark'),
     PlainField('usuarium_shelfmark', 'usuarium_shelfmark'),

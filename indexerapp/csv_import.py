@@ -37,6 +37,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 
+from .models import DOI_PATTERN, normalize_doi
 from .models import (
     Bibliography,
     Binding,
@@ -241,6 +242,7 @@ MANUSCRIPTS = TableSpec(
         Col('name', 'text', 'Name of the manuscript.', required=True, example='Missale Cracoviense'),
         Col('common_name', 'text', 'Common name.'),
         Col('rism_id', 'text', 'RISM siglum, e.g. PL-Kk 1.'),
+        Col('doi', 'doi', 'DOI of the published description, e.g. 10.12345/abc-123 (a https://doi.org/ link is accepted).'),
         Col('foreign_id', 'text', 'ID in another catalogue, e.g. Manuscripta.pl: EXPL 599.'),
         Col('shelf_mark', 'text', 'Shelf mark.', example='MS 12'),
         Col('usuarium_shelfmark', 'text', 'Shelf mark as used by Usuarium.'),
@@ -699,6 +701,15 @@ class _Run:
                 self.error(row_no, col.name, f'too long ({len(text)} characters, at most {max_length} allowed)')
                 return False, None
             return True, text
+
+        if kind == 'doi':
+            doi = normalize_doi(text)
+            if doi is None:
+                return True, None
+            if not re.match(DOI_PATTERN, doi):
+                self.error(row_no, col.name, f'"{text}" is not a DOI (expected e.g. 10.12345/abc-123)')
+                return False, None
+            return True, doi
 
         if kind == 'int':
             if not re.fullmatch(r'-?\d+', text):

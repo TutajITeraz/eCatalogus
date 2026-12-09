@@ -183,6 +183,16 @@ class ManuscriptsForm(forms.ModelForm):
             'binding_place_uuid': autocomplete.ListSelect2(url='places-autocomplete', attrs={'style': 'width: 400px;'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if 'doi' in self.fields:
+            # Accept a pasted https://doi.org/... link: clean_doi strips it, and the
+            # model's DOI validator then checks the bare value in full_clean.
+            self.fields['doi'].validators = []
+
+    def clean_doi(self):
+        return normalize_doi(self.cleaned_data.get('doi'))
+
 
 class OriginsForm(forms.ModelForm):
     class Meta:
@@ -557,7 +567,8 @@ class ManuscriptsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Q
                 Q(shelf_mark__istartswith=self.q) |
                 Q(foreign_id__istartswith=self.q) |
                 Q(common_name__istartswith=self.q) |
-                Q(rism_id__istartswith=self.q)
+                Q(rism_id__istartswith=self.q) |
+                Q(doi__icontains=normalize_doi(self.q) or self.q)
             )
 
         return qs
@@ -758,6 +769,7 @@ class ManuscriptsAdmin(ImportExportDebateableAdmin):
     search_fields = [
         'name__icontains',
         'rism_id__icontains',
+        'doi__icontains',
         'foreign_id__icontains',
         'shelf_mark__icontains',
         'common_name__icontains',

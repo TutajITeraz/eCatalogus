@@ -42,6 +42,10 @@
                <persName>Paweł Figurski</persName>
                <email>pawel.figurski.uw@gmail.com</email>
             </distributor>
+            {% if manuscript.doi %}
+            <idno type="DOI">{{ manuscript.doi }}</idno>
+            <idno type="URI">https://doi.org/{{ manuscript.doi }}</idno>
+            {% endif %}
             <availability status="restricted">
                <licence target="{{ data_license.url }}">{{ data_license.name }}</licence>
                <p>{{ data_license.copyright }}</p>

@@ -12,6 +12,7 @@ That last rule is deliberate. Letting an external system invent dictionary
 entries is how controlled vocabularies rot.
 """
 
+import re
 import uuid as uuid_module
 
 from django.apps import apps
@@ -19,7 +20,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Max
 
-from indexerapp.models import Content, Manuscripts
+from indexerapp.models import DOI_PATTERN, Content, Manuscripts, normalize_doi
 
 from .content_fields import (
     ALL_KEYS,
@@ -190,6 +191,12 @@ def _coerce_plain(spec, raw_value):
 
     if spec.kind == 'trimmed':
         return str(raw_value).strip() or None
+
+    if spec.kind == 'doi':
+        doi = normalize_doi(raw_value)
+        if doi and not re.match(DOI_PATTERN, doi):
+            raise ValueError(f'expected a DOI like "10.12345/abc-123", got "{raw_value}"')
+        return doi
 
     if spec.kind == 'int':
         try:
@@ -410,6 +417,15 @@ def create_manuscript(data, strict_keys=True):
                 'error': 'invalid_value',
                 'detail': str(exc),
             })
+
+    if attrs.get('doi') and Manuscripts.objects.filter(doi=attrs['doi']).exists():
+        errors.append({
+            'row': 0,
+            'field': 'doi',
+            'value': data.get('doi'),
+            'error': 'duplicate',
+            'detail': f'DOI "{attrs["doi"]}" is already assigned to another manuscript.',
+        })
 
     resolver = _RelationResolver()
     for spec in MANUSCRIPT_RELATION_FIELDS:

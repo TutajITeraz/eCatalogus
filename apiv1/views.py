@@ -20,7 +20,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from indexerapp.api_access import ApiV1AnonRateThrottle, EditorWriteOnly, user_can_write_api
-from indexerapp.models import Content, Manuscripts
+from django.db.models import Q
+
+from indexerapp.models import Content, Manuscripts, doi_url, normalize_doi
 
 from . import dictionaries as dictionaries_module
 from . import schema_examples as examples
@@ -257,9 +259,14 @@ class ManuscriptListView(V1View):
         parameters=[
             OpenApiParameter(
                 'search', str,
-                description='Case-insensitive substring of the name, shelf mark, RISM id or foreign id.',
+                description='Case-insensitive substring of the name, shelf mark, RISM id, DOI or foreign id.',
             ),
             OpenApiParameter('foreign_id', str, description='Exact match on the calling system\'s identifier.'),
+            OpenApiParameter(
+                'doi', str,
+                description='Exact match on the DOI. A https://doi.org/ link is accepted.',
+            ),
+            OpenApiParameter('has_doi', bool, description='`true`: only manuscripts with a DOI; `false`: only without.'),
             *PAGING_PARAMETERS,
         ],
         examples=examples.MANUSCRIPT_LIST_EXAMPLES,
@@ -272,17 +279,27 @@ class ManuscriptListView(V1View):
 
         search = request.query_params.get('search')
         if search:
-            from django.db.models import Q
             queryset = queryset.filter(
                 Q(name__icontains=search)
                 | Q(shelf_mark__icontains=search)
                 | Q(rism_id__icontains=search)
                 | Q(foreign_id__icontains=search)
+                | Q(doi__icontains=normalize_doi(search) or search)
             )
 
         foreign_id = request.query_params.get('foreign_id')
         if foreign_id:
             queryset = queryset.filter(foreign_id=foreign_id)
+
+        doi = normalize_doi(request.query_params.get('doi'))
+        if doi:
+            queryset = queryset.filter(doi__iexact=doi)
+
+        has_doi = str(request.query_params.get('has_doi', '')).lower()
+        if has_doi in {'true', '1', 'yes'}:
+            queryset = queryset.filter(doi__gt='')
+        elif has_doi in {'false', '0', 'no'}:
+            queryset = queryset.filter(Q(doi__isnull=True) | Q(doi=''))
 
         total = queryset.count()
         limit, offset = _paging(request)
@@ -295,6 +312,8 @@ class ManuscriptListView(V1View):
                 'uuid': str(manuscript.uuid) if manuscript.uuid else None,
                 'name': manuscript.name,
                 'rism_id': manuscript.rism_id,
+                'doi': manuscript.doi,
+                'doi_url': doi_url(manuscript.doi),
                 'foreign_id': manuscript.foreign_id,
                 'shelf_mark': manuscript.shelf_mark,
                 'contemporary_repository_place_label': object_label(place) if place else None,

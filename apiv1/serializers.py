@@ -82,6 +82,11 @@ class ManuscriptListItemSerializer(serializers.Serializer):
     uuid = serializers.UUIDField(help_text='Stable identifier. Use it in every other manuscript URL.')
     name = serializers.CharField(help_text='Display name, e.g. "Sacramentarium Tinecense".')
     rism_id = serializers.CharField(allow_null=True, required=False, help_text='RISM siglum, e.g. "PL-Wn BOZ 8".')
+    doi = serializers.CharField(
+        allow_null=True, required=False,
+        help_text='DOI of the published manuscript description, without the https://doi.org/ prefix.',
+    )
+    doi_url = serializers.CharField(allow_null=True, required=False, help_text='The DOI as a resolvable https://doi.org/ link.')
     foreign_id = serializers.CharField(
         allow_null=True, required=False,
         help_text='Identifier assigned by an external system (e.g. ritus-indexer).',
@@ -120,6 +125,10 @@ class ManuscriptCreateSerializer(serializers.Serializer):
 
     name = serializers.CharField(help_text='Required. Display name of the manuscript.')
     rism_id = serializers.CharField(required=False, allow_null=True, help_text='RISM siglum, e.g. "PL-Kk 12".')
+    doi = serializers.CharField(
+        required=False, allow_null=True,
+        help_text='DOI, e.g. "10.12345/abc-123". A https://doi.org/ link is accepted and stored as the bare DOI. Must be unique.',
+    )
     foreign_id = serializers.CharField(
         required=False, allow_null=True,
         help_text=(

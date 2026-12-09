@@ -564,6 +564,7 @@ def build_manuscript_list_payload():
                 'uuid': str(manuscript.uuid) if manuscript.uuid else None,
                 'name': manuscript.name,
                 'rism_id': manuscript.rism_id,
+                'doi': manuscript.doi,
                 'sync_status': manuscript.sync_status,
                 'entry_date': manuscript.entry_date.isoformat() if manuscript.entry_date else None,
             }

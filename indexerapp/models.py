@@ -1,4 +1,6 @@
 from django.db import models
+from django.core.validators import RegexValidator
+import re
 from django.contrib.contenttypes.models import ContentType #dla komentarzy
 from django.utils.functional import cached_property
 from django.contrib.auth.models import User
@@ -921,10 +923,35 @@ class ImproveOurDataEntry(models.Model):
         return self.ms_signature
 
 
+DOI_PATTERN = r'^10\.\d{4,9}/\S+$'
+_DOI_PREFIX_RE = re.compile(r'^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)', re.IGNORECASE)
+
+
+def normalize_doi(value):
+    """Bare DOI ("10.xxxx/suffix") from what people paste: a doi.org URL, "doi:..." or the DOI itself.
+
+    Empty values become None, so the unique constraint never trips on blanks.
+    """
+    if value is None:
+        return None
+    value = _DOI_PREFIX_RE.sub('', str(value).strip()).strip()
+    return value or None
+
+
+def doi_url(value):
+    doi = normalize_doi(value)
+    return f'https://doi.org/{doi}' if doi else None
+
+
 class Manuscripts(models.Model):
     uuid = models.UUIDField(db_index=True, unique=True, null=True, blank=True)
     name = models.CharField(max_length=255)
     rism_id = models.CharField(max_length=255, blank=True, null=True)
+    doi = models.CharField(
+        'DOI', max_length=255, blank=True, null=True, unique=True,
+        validators=[RegexValidator(DOI_PATTERN, 'Enter a DOI like 10.12345/abc-123 (a https://doi.org/ link is also accepted).')],
+        help_text='Digital Object Identifier of this manuscript description, e.g. 10.12345/abc-123.',
+    )
     foreign_id = models.CharField(max_length=255, blank=True, null=True)
     contemporary_repository_place_uuid = models.ForeignKey(Places, models.PROTECT, to_field='uuid', db_column='contemporary_repository_place_uuid', blank=True, null=True)
     shelf_mark = models.CharField(max_length=255, blank=True, null=True)
@@ -1071,6 +1098,8 @@ class Manuscripts(models.Model):
         Override save to generate thumbnail after the full image is saved.
         We use a flag to prevent infinite recursion.
         """
+        self.doi = normalize_doi(self.doi)
+
         is_new_image = self.image and (not self.pk or 
                      Manuscripts.objects.filter(pk=self.pk, image=self.image).exists() == False)
 

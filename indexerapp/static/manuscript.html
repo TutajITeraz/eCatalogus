@@ -29,6 +29,9 @@
 
 <div  x-init="manuscript_init()"  x-data="{}" class="manuscriptPage" id="manuscriptPages" style="height: calc(100vh - 272px);">
     <h1 class="printIt text-[#0d1b2a] text-[16px] md:text-[24pt] caudex-bold text-center mt-4 mb-3"><strong x-text="(await getMSInfo()).manuscript.name + ', ' + ((await getMSInfo()).manuscript.rism_id || '')"></strong></h1>
+    <template x-if="getManuscriptDoi((await getMSInfo()).manuscript)">
+        <p class="printIt ms_doi text-center mb-3" style="margin-top: -0.5rem; font-size: 11pt;">DOI: <span x-html="renderDoiLink(getManuscriptDoi((await getMSInfo()).manuscript))"></span></p>
+    </template>
 
     <div class="two_columns">
 
@@ -105,6 +108,13 @@
                             </tr>
                         </template>
                     </table>
+
+                    <template x-if="await getCitationHtml()">
+                        <div class="printIt ms_citation mb-2" style="margin-top: 0.75rem;">
+                            <b>How to cite:</b>
+                            <span x-html="await getCitationHtml()"></span>
+                        </div>
+                    </template>
 
                     <template x-if="(await getMSInfo()).debate?.length">
                         <div>

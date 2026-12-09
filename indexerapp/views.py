@@ -8,7 +8,7 @@ from django.contrib.auth import login, authenticate
 
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from .models import Manuscripts, AttributeDebate, Decoration, Content, Formulas, Subjects, Characteristics, DecorationTechniques, RiteNames, ManuscriptMusicNotations, Provenance, Codicology, Layouts, TimeReference, Bibliography, EditionContent, BindingTypes, BindingStyles, BindingMaterials, Colours, Clla, Projects, MSProjects, DecorationTypes, BindingDecorationTypes, BindingComponents, Binding, ManuscriptBindingComponents, UserOpenAIAPIKey, ImproveOurDataEntry, Traditions, LiturgicalGenres, Genre, MusicNotationNames, Image, DecorationSubjects, UUID_RELATION_COMPAT_ALIASES, Contributors, Quires, Sections, ContentFunctions, Layer, MassHour, SeasonMonth, Week, Day
+from .models import normalize_doi, doi_url, Manuscripts, AttributeDebate, Decoration, Content, Formulas, Subjects, Characteristics, DecorationTechniques, RiteNames, ManuscriptMusicNotations, Provenance, Codicology, Layouts, TimeReference, Bibliography, EditionContent, BindingTypes, BindingStyles, BindingMaterials, Colours, Clla, Projects, MSProjects, DecorationTypes, BindingDecorationTypes, BindingComponents, Binding, ManuscriptBindingComponents, UserOpenAIAPIKey, ImproveOurDataEntry, Traditions, LiturgicalGenres, Genre, MusicNotationNames, Image, DecorationSubjects, UUID_RELATION_COMPAT_ALIASES, Contributors, Quires, Sections, ContentFunctions, Layer, MassHour, SeasonMonth, Week, Day
 from django.http import JsonResponse
 from django.http import Http404
 from django.contrib.contenttypes.models import ContentType
@@ -926,6 +926,11 @@ class ManuscriptsViewSet(viewsets.ReadOnlyModelViewSet):
         digitized_true = True if digitized_true == "true" else False if digitized_true == "false" else None
         digitized_false = True if digitized_false == "true" else False if digitized_false == "false" else None
 
+        has_doi_true = self.request.query_params.get('has_doi_true')
+        has_doi_false = self.request.query_params.get('has_doi_false')
+        has_doi_true = True if has_doi_true == "true" else False if has_doi_true == "false" else None
+        has_doi_false = True if has_doi_false == "true" else False if has_doi_false == "false" else None
+
         musicology_original_true = self.request.query_params.get('musicology_original_true')
         musicology_original_false = self.request.query_params.get('musicology_original_false')
         musicology_on_lines_true = self.request.query_params.get('musicology_on_lines_true')
@@ -969,6 +974,7 @@ class ManuscriptsViewSet(viewsets.ReadOnlyModelViewSet):
             queryset = queryset.filter(
                 Q(name__icontains=search_value) |
                 Q(rism_id__icontains=search_value) |
+                Q(doi__icontains=normalize_doi(search_value) or search_value) |
                 Q(foreign_id__icontains=search_value) |
                 Q(shelf_mark__icontains=search_value) |
                 Q(common_name__icontains=search_value) |
@@ -1097,6 +1103,11 @@ class ManuscriptsViewSet(viewsets.ReadOnlyModelViewSet):
             queryset = queryset.filter(Q(iiif_manifest_url__isnull=True) | Q(iiif_manifest_url__exact=''), Q(links__isnull=True) | Q(links__exact=''))
         if digitized_true and not digitized_false:
             queryset = queryset.filter(Q(iiif_manifest_url__isnull=False) & ~Q(iiif_manifest_url__exact='') | Q(links__isnull=False) & ~Q(links__exact=''))
+
+        if has_doi_false and not has_doi_true:
+            queryset = queryset.filter(Q(doi__isnull=True) | Q(doi__exact=''))
+        if has_doi_true and not has_doi_false:
+            queryset = queryset.filter(doi__gt='')
 
         if musicology_original_true and not musicology_original_false:
             queryset =queryset.filter(ms_music_notation__original=True)
@@ -2301,6 +2312,7 @@ class ManuscriptsAutocompleteMain(UUIDAutocompleteResultMixin, autocomplete.Sele
             qs = qs.filter(
                 Q(name__icontains=self.q) |
                 Q(rism_id__icontains=self.q) |
+                Q(doi__icontains=normalize_doi(self.q) or self.q) |
                 Q(foreign_id__icontains=self.q)
             )
 
@@ -2318,6 +2330,7 @@ class ManuscriptsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Q
             qs = qs.filter(
                 Q(name__icontains=self.q) |
                 Q(rism_id__icontains=self.q) |
+                Q(doi__icontains=normalize_doi(self.q) or self.q) |
                 Q(foreign_id__icontains=self.q)
             )
 

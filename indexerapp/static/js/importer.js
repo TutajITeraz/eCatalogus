@@ -91,7 +91,7 @@ function impRenderTableInfo() {
 
     const kindLabel = { text: 'text', int: 'whole number', decimal: 'number', float: 'number', bool: 'yes / no',
         choice: 'one of a list', ref: 'name of an existing entry', uuid: 'UUID', manuscript: 'manuscript UUID',
-        music_notation: 'notation name', edition_index: 'edition reference' };
+        music_notation: 'notation name', edition_index: 'edition reference', doi: 'DOI (10.xxxx/...)' };
     const rows = table.columns.map((col) => {
         const badges = [];
         if (col.required) badges.push('<span class="imp-badge req">required</span>');
@@ -249,6 +249,10 @@ function impCheckValue(col, value) {
         case 'uuid':
         case 'manuscript':
             return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? null : `"${value}" is not a UUID`;
+        case 'doi': {
+            const doi = value.trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, '');
+            return /^10\.\d{4,9}\/\S+$/.test(doi) ? null : `"${value}" is not a DOI (expected e.g. 10.12345/abc-123)`;
+        }
         case 'text':
             return col.max_length && value.length > col.max_length
                 ? `too long (${value.length} characters, at most ${col.max_length})` : null;
