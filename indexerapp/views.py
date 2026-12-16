@@ -233,6 +233,42 @@ def _filter_queryset_by_uuid_or_pk_all(queryset, relation_name, raw_value, separ
     return queryset
 
 
+def _autocomplete_read_allowed(request):
+    """Read-only filter autocompletes: logged-in users, or anyone on a public instance.
+
+    eCLLA is public (``PUBLIC_READ``); without this its Name, Content and other
+    filters showed an empty list to visitors, while the manuscript list itself was public.
+    """
+    return request.user.is_authenticated or bool(getattr(settings, 'PUBLIC_READ', False))
+
+
+def _distinct_values_ignoring_case(values):
+    """Collapse values that differ only in letter case or surrounding spaces.
+
+    Returns one spelling per group (the most frequent, then the first), in order of first
+    appearance; used by autocompletes over free-text columns (CLLA genre, provenance, city).
+    """
+    groups = {}
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        key = ' '.join(text.split()).casefold()
+        counts = groups.setdefault(key, {})
+        counts[text] = counts.get(text, 0) + 1
+    return [max(counts.items(), key=lambda kv: kv[1])[0] for counts in groups.values()]
+
+
+def _filter_text_any_ignoring_case(queryset, lookup, values):
+    """``lookup`` matches any of ``values`` without regard to case (eCLLA's columns are utf8mb4_bin)."""
+    condition = Q()
+    for value in values:
+        condition |= Q(**{f'{lookup}__iexact': value})
+    return queryset.filter(condition) if values else queryset
+
+
 def _parse_selector_list(raw_value, separator=';'):
     if raw_value in (None, ''):
         return []
@@ -607,6 +643,79 @@ class MSGalleryView(EditorRequiredForWriteMixin, View):
             img.delete()
 
         return JsonResponse({'status': 'deleted_all', 'deleted_ids': deleted})
+
+class DataConsistencyView(EditorRequiredMixin, View):
+    """Backend of the "Data consistency" tool (``/static/page.html?p=data_consistency``).
+
+    GET                      -> tables and text columns that can be checked, presets
+    POST ``{"action": "check", "model", "fields", "mode", "max_distance", ...}``
+                             -> groups of values that look like one name written differently
+    POST ``{"action": "apply", "model", "fields", "mode", "groups", "confirm": true}``
+                             -> rewrites the values (``values``) or merges the records and moves
+                                their foreign keys (``records``); superusers only
+
+    Logic: :mod:`indexerapp.data_consistency`.
+    """
+
+    required_permissions = ('change_manuscripts',)
+
+    def get(self, request, *args, **kwargs):
+        from etlapp.main_guard import main_writes_allowed
+        from . import data_consistency as dc
+
+        return JsonResponse({
+            'models': dc.checkable_models(),
+            'presets': dc.PRESETS,
+            'max_distance': dc.MAX_DISTANCE,
+            'main_writes_allowed': main_writes_allowed(),
+            'can_apply': bool(request.user.is_superuser),
+        })
+
+    def post(self, request, *args, **kwargs):
+        from etlapp.main_guard import main_read_only_message, main_writes_allowed
+        from . import data_consistency as dc
+
+        try:
+            payload = json.loads(request.body.decode('utf-8') or '{}')
+        except (ValueError, UnicodeDecodeError):
+            return JsonResponse({'error': 'Invalid JSON body'}, status=400)
+
+        action = payload.get('action', 'check')
+        model_name = payload.get('model') or ''
+        fields = payload.get('fields') or []
+        if isinstance(fields, str):
+            fields = [fields]
+        mode = payload.get('mode') or 'values'
+
+        try:
+            if action == 'check':
+                result = dc.find_groups(
+                    model_name, fields, mode=mode,
+                    max_distance=payload.get('max_distance', 0),
+                    ignore_case=bool(payload.get('ignore_case', True)),
+                    ignore_accents=bool(payload.get('ignore_accents', False)),
+                    ignore_punctuation=bool(payload.get('ignore_punctuation', False)),
+                    min_length=payload.get('min_length', 4),
+                    max_groups=payload.get('max_groups', 500),
+                )
+                return JsonResponse(result)
+
+            if action == 'apply':
+                if not request.user.is_superuser:
+                    return JsonResponse({'error': 'Only a superuser may merge or rewrite data.'}, status=403)
+                if payload.get('confirm') is not True:
+                    return JsonResponse({'error': 'confirm=true is required to write'}, status=400)
+                model = dc.get_model(model_name)
+                from etlapp.model_categories import get_model_category
+                if get_model_category(model.__name__) == 'main' and not main_writes_allowed():
+                    return JsonResponse({'error': main_read_only_message(str(model._meta.verbose_name_plural))}, status=403)
+                summary = dc.apply_groups(model_name, fields, mode, payload.get('groups') or [])
+                return JsonResponse({'status': 'applied', 'summary': summary})
+        except dc.ConsistencyError as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
+
+        return JsonResponse({'error': 'action must be "check" or "apply"'}, status=400)
+
 
 class DigitalPageAssignView(EditorRequiredMixin, View):
     """Backend of the "Digital page number assign" tool (``/static/page.html?p=digital_pages``).
@@ -1012,8 +1121,10 @@ class ManuscriptsViewSet(viewsets.ReadOnlyModelViewSet):
         if contemporary_repository_place:
             queryset = _filter_queryset_by_uuid_or_pk_any(queryset, 'contemporary_repository_place_uuid', contemporary_repository_place)
         if contemporary_repository_place_city:
-            queryset = queryset.filter(
-                contemporary_repository_place_uuid__city_today_local_language__in=_parse_selector_list(contemporary_repository_place_city)
+            queryset = _filter_text_any_ignoring_case(
+                queryset,
+                'contemporary_repository_place_uuid__city_today_local_language',
+                _parse_selector_list(contemporary_repository_place_city),
             )
         if shelfmark:
             shelfmark_ids = shelfmark.split(';')
@@ -1523,14 +1634,14 @@ class ManuscriptsViewSet(viewsets.ReadOnlyModelViewSet):
             for q in author_select_ids:
                 queryset = queryset.filter(ms_bibliography__bibliography_uuid__author=q)
 
-        if clla_liturgical_genre_select: 
-            clla_liturgical_genre_select_ids = clla_liturgical_genre_select.split(';')
-            for q in clla_liturgical_genre_select_ids:
-                queryset = queryset.filter(ms_clla__liturgical_genre=q)
-        if clla_provenance_place_select: 
-            clla_provenance_place_select_ids = clla_provenance_place_select.split(';')
-            for q in clla_provenance_place_select_ids:
-                queryset = queryset.filter(ms_clla__provenance=q)
+        # CLLA genre and provenance are free text with spelling variants that differ only
+        # in case ("Sacramentaria Gallicana" / "Sacramentaria gallicana"); match them all.
+        if clla_liturgical_genre_select:
+            for q in _parse_selector_list(clla_liturgical_genre_select):
+                queryset = queryset.filter(ms_clla__liturgical_genre__iexact=q)
+        if clla_provenance_place_select:
+            for q in _parse_selector_list(clla_provenance_place_select):
+                queryset = queryset.filter(ms_clla__provenance__iexact=q)
 
         if original_or_added_select: 
             original_or_added_select_ids = original_or_added_select.split(';')
@@ -1878,9 +1989,15 @@ class ConditionAjaxView(View):
 class CllaAjaxView(View):
     def get(self, request, *args, **kwargs):
         ms_instance = _resolve_manuscript(self.request.GET, 'manuscript_uuid', 'ms_uuid')
-        skip_fields = ['id', 'manuscript']  # Add any other fields to skip
+        skip_fields = ['id', 'manuscript', 'manuscript_uuid']
         info_queryset = ms_instance.ms_clla.all()
         info_dict = [get_obj_dictionary(entry, skip_fields) for entry in info_queryset]
+        # The CLLA section lists every returned field: leave out the internal ids.
+        # "dating_uuid" is dropped only here, because get_obj_dictionary derives the
+        # readable "dating" from it.
+        for entry in info_dict:
+            for key in ('uuid', 'dating_uuid'):
+                entry.pop(key, None)
 
         # Create the response dictionary
         data = {
@@ -2177,7 +2294,7 @@ class AutocompleteView(View):
 class TraditionsAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Traditions.objects.none()
 
         qs = Traditions.objects.all()
@@ -2217,7 +2334,7 @@ class UUIDAutocompleteResultMixin:
 class LiturgicalGenresAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return LiturgicalGenres.objects.none()
 
         qs = LiturgicalGenres.objects.all()
@@ -2230,7 +2347,7 @@ class LiturgicalGenresAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Sel
 class FormulaAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Formulas.objects.none()
 
         qs = Formulas.objects.all()
@@ -2243,7 +2360,7 @@ class FormulaAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Query
 
 class TimeReferenceAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return TimeReference.objects.none()
 
         qs = TimeReference.objects.all().order_by('time_description', 'pk')
@@ -2256,7 +2373,7 @@ class TimeReferenceAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select
 
 class ContentFunctionsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return ContentFunctions.objects.none()
 
         qs = ContentFunctions.objects.all()
@@ -2270,7 +2387,7 @@ class ContentFunctionsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Sel
 class ContentAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Content.objects.none()
 
         qs = Content.objects.all()
@@ -2283,7 +2400,7 @@ class ContentAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Query
 
 class ProjectsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Projects.objects.none()
 
         qs = Projects.objects.filter(msprojects__manuscript_uuid__display_as_main=True).distinct().order_by('name')
@@ -2297,7 +2414,7 @@ class ProjectsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Quer
 class ManuscriptsAutocompleteMain(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Manuscripts.objects.none()
 
         qs = Manuscripts.objects.all()
@@ -2321,7 +2438,7 @@ class ManuscriptsAutocompleteMain(UUIDAutocompleteResultMixin, autocomplete.Sele
 class ManuscriptsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Manuscripts.objects.none()
 
         qs = Manuscripts.objects.all()
@@ -2338,14 +2455,12 @@ class ManuscriptsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Q
 
 class CllaProvenanceAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        # Pobierz unikalne wartości pola provenance, które nie są puste
-        qs = Clla.objects.exclude(provenance__isnull=True).exclude(provenance__exact='').values('provenance').distinct()
-
-        # Filtruj wyniki na podstawie wartości wprowadzonej przez użytkownika
+        qs = Clla.objects.exclude(provenance__isnull=True).exclude(provenance__exact='')
         if self.q:
             qs = qs.filter(provenance__icontains=self.q)
-
-        return qs
+        # One entry per spelling that differs only in case; the filter matches all of them.
+        values = _distinct_values_ignoring_case(qs.order_by('provenance').values_list('provenance', flat=True))
+        return [{'provenance': value} for value in sorted(values, key=str.casefold)]
 
     def get_result_value(self, item):
         return str(item['provenance'])
@@ -2356,14 +2471,12 @@ class CllaProvenanceAutocomplete(autocomplete.Select2QuerySetView):
 
 class CllaLiturgicalGenreAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        # Pobierz unikalne wartości pola liturgical_genre, które nie są puste
-        qs = Clla.objects.exclude(liturgical_genre__isnull=True).exclude(liturgical_genre__exact='').values('liturgical_genre').distinct()
-
-        # Filtruj wyniki na podstawie wartości wprowadzonej przez użytkownika
+        qs = Clla.objects.exclude(liturgical_genre__isnull=True).exclude(liturgical_genre__exact='')
         if self.q:
             qs = qs.filter(liturgical_genre__icontains=self.q)
-
-        return qs
+        # One entry per spelling that differs only in case; the filter matches all of them.
+        values = _distinct_values_ignoring_case(qs.order_by('liturgical_genre').values_list('liturgical_genre', flat=True))
+        return [{'liturgical_genre': value} for value in sorted(values, key=str.casefold)]
 
     def get_result_value(self, item):
         return str(item['liturgical_genre'])
@@ -2450,7 +2563,11 @@ class MSContemporaryRepositoryPlaceCityAutocomplete(autocomplete.Select2QuerySet
         if self.q:
             qs = qs.filter(city_today_local_language__icontains=self.q)
 
-        return qs.values('city_today_local_language').distinct().order_by('city_today_local_language')
+        # One entry per spelling that differs only in case; the filter matches all of them.
+        values = _distinct_values_ignoring_case(
+            qs.order_by('city_today_local_language').values_list('city_today_local_language', flat=True)
+        )
+        return [{'city_today_local_language': value} for value in sorted(values, key=str.casefold)]
 
     def get_result_value(self, item):
         return item['city_today_local_language']
@@ -2601,7 +2718,7 @@ class ContributorsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2
 class SubjectAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Subjects.objects.none()
 
         qs = Subjects.objects.all()
@@ -2614,7 +2731,7 @@ class SubjectAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Query
 class RiteNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return RiteNames.objects.none()
 
         qs = RiteNames.objects.all()
@@ -2627,7 +2744,7 @@ class RiteNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Que
 class GenreAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Genre.objects.none()
 
         qs = Genre.objects.all()
@@ -2642,7 +2759,7 @@ class GenreAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySe
 class ColoursAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Colours.objects.none()
 
         qs = Colours.objects.all()
@@ -2655,7 +2772,7 @@ class ColoursAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Query
 class CharacteristicsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Characteristics.objects.none()
 
         qs = Characteristics.objects.all()
@@ -2669,7 +2786,7 @@ class CharacteristicsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Sele
 class DecorationTypeAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return DecorationTypes.objects.none()
 
         qs = DecorationTypes.objects.all()
@@ -2683,7 +2800,7 @@ class DecorationTypeAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Selec
 class DecorationSubtypeAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return DecorationTypes.objects.none()
 
         qs = DecorationTypes.objects.all()
@@ -2697,7 +2814,7 @@ class DecorationSubtypeAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Se
 class DecorationTechniquesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return DecorationTechniques.objects.none()
 
         qs = DecorationTechniques.objects.all()
@@ -2709,7 +2826,7 @@ class DecorationTechniquesAutocomplete(UUIDAutocompleteResultMixin, autocomplete
 
 class DecorationOrnamentedTextAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Decoration.objects.none()
 
         # Get distinct ornamented_text values        
@@ -2732,7 +2849,7 @@ class DecorationOrnamentedTextAutocomplete(autocomplete.Select2QuerySetView):
 class ScriptNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return ScriptNames.objects.none()
 
         qs = ScriptNames.objects.all()
@@ -2745,7 +2862,7 @@ class ScriptNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Q
 class BindingTypesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return BindingTypes.objects.none()
 
         qs = BindingTypes.objects.all()
@@ -2758,7 +2875,7 @@ class BindingTypesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2
 class BindingStylesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return BindingStyles.objects.none()
 
         qs = BindingStyles.objects.all()
@@ -2771,7 +2888,7 @@ class BindingStylesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select
 class BindingMaterialsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return BindingMaterials.objects.none()
 
         qs = BindingMaterials.objects.all()
@@ -2784,7 +2901,7 @@ class BindingMaterialsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Sel
 class BindingDecorationTypeAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return BindingDecorationTypes.objects.none()
 
         qs = BindingDecorationTypes.objects.all()
@@ -2797,7 +2914,7 @@ class BindingDecorationTypeAutocomplete(UUIDAutocompleteResultMixin, autocomplet
 class BindingComponentsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return BindingComponents.objects.none()
 
         qs = BindingComponents.objects.all()
@@ -2810,7 +2927,7 @@ class BindingComponentsAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Se
 class MusicNotationNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return MusicNotationNames.objects.none()
 
         qs = MusicNotationNames.objects.all()
@@ -2849,7 +2966,7 @@ class BindingCategoryAutocomplete(autocomplete.Select2ListView):
 class BibliographyTitleAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Bibliography.objects.none()
 
         qs = Bibliography.objects.all()
@@ -2862,7 +2979,7 @@ class BibliographyTitleAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Se
 class BibliographyAuthorAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Bibliography.objects.none()
 
         qs = Bibliography.objects.all()
@@ -2878,7 +2995,7 @@ class BibliographyAuthorAutocomplete(autocomplete.Select2QuerySetView):
 class FormulasAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Formulas.objects.none()
 
         qs = Formulas.objects.all()
@@ -2894,7 +3011,7 @@ class FormulasAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Quer
 class RiteNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
         # Don't forget to filter out results depending on the visitor !
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return RiteNames.objects.none()
 
         qs = RiteNames.objects.all()
@@ -2909,7 +3026,7 @@ class RiteNamesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2Que
 
 class PlacesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Places.objects.none()
 
         qs = Places.objects.all()
@@ -2944,7 +3061,7 @@ class PlacesAutocomplete(UUIDAutocompleteResultMixin, autocomplete.Select2QueryS
 
 class PlacesCountriesAutocomplete(autocomplete.Select2QuerySetView):
     def get_queryset(self):
-        if not self.request.user.is_authenticated:
+        if not _autocomplete_read_allowed(self.request):
             return Places.objects.none()
 
         qs = Places.objects.all()

@@ -337,6 +337,7 @@ urlpatterns = [
     path('improve_our_data/', views.ImproveOurDataFormView.as_view(), name='improve_our_data_form'),
     path('ms-gallery/', views.MSGalleryView.as_view(), name='ms_gallery'),
     path('digital-pages/', views.DigitalPageAssignView.as_view(), name='digital_pages'),
+    path('data-consistency/', views.DataConsistencyView.as_view(), name='data_consistency'),
 ]
 
 #if settings.DEBUG:

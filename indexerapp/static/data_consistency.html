@@ -1,0 +1,111 @@
+<!-- Data consistency: one name written in several ways (case, spaces, typos); merge or rewrite. -->
+
+<script src="/static/js/data_consistency.js?v=20261216"></script>
+
+<div x-init="data_consistency_init()" class="imp dc-root">
+    <link rel="stylesheet" href="/static/css/importer_tools.css?v=20261118">
+    <style>
+    .dc-root .dc-group { border: 1px solid var(--imp-border); border-radius: 8px; background: #fff; margin: 10px 0; }
+    .dc-root .dc-group.is-off { opacity: .55; }
+    .dc-root .dc-group-head { display: flex; gap: 10px; align-items: center; padding: 8px 12px; background: var(--imp-surface-2); border-bottom: 1px solid var(--imp-border); border-radius: 8px 8px 0 0; }
+    .dc-root .dc-group-head .dc-grow { flex: 1; }
+    .dc-root .dc-value { white-space: pre-wrap; word-break: break-word; max-height: 4.5em; overflow: auto; display: block; }
+    .dc-root .dc-ws { background: #fde5d6; }
+    .dc-root .dc-records { font-size: 12px; color: var(--imp-muted); }
+    .dc-root .dc-records label { display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; white-space: nowrap; }
+    .dc-root .dc-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .dc-root .dc-fieldlist { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 140px; overflow: auto; border: 1px solid #e5dbd1; border-radius: 6px; padding: 6px 8px; background: #fff; }
+    </style>
+
+    <nav class="imp-crumbs"><a href="/static/page.html?p=importer">Data import and tools</a> › Data consistency</nav>
+    <header class="imp-header" style="margin-bottom:8px">
+        <h1 class="caudex-bold">Data consistency</h1>
+        <p class="imp-lead">Finds one name written in several ways: different letter case, extra spaces, and if you
+            allow it, one to three typos (“Sacramentaria Gallicana” / “Sacramentaria gallicana” / “Sacramentariy Gallicana”).
+            You choose which groups to repair and which spelling or record to keep. Nothing is changed until you press
+            <b>Repair</b>.</p>
+    </header>
+
+    <div id="dc-auth" class="imp-note error imp-hidden"></div>
+
+    <!-- 1. what to check -->
+    <section class="imp-card">
+        <h2><span class="imp-step">1</span> What to check</h2>
+        <div class="imp-fields">
+            <div class="imp-field">
+                <label for="dc-preset">Common checks</label>
+                <select id="dc-preset"></select>
+                <span class="imp-hint">Or pick any table and columns below.</span>
+            </div>
+            <div class="imp-field">
+                <label for="dc-model">Table</label>
+                <select id="dc-model"></select>
+                <span class="imp-hint" id="dc-model-info"></span>
+            </div>
+        </div>
+        <div class="imp-field" style="margin-top:12px">
+            <span class="imp-label">Columns compared <span class="imp-muted">(several columns are compared together, e.g. city + repository)</span></span>
+            <div class="dc-fieldlist" id="dc-fields"></div>
+        </div>
+        <div class="imp-fields" style="margin-top:12px">
+            <div class="imp-field">
+                <span class="imp-label">Repair by</span>
+                <label class="imp-check"><input type="radio" name="dc-mode" value="values" checked>
+                    <span><b>Rewriting the values</b> - every row gets the spelling you keep. For free-text columns
+                        (e.g. CLLA liturgical genre). One column only.</span></label>
+                <label class="imp-check"><input type="radio" name="dc-mode" value="records">
+                    <span><b>Merging records</b> - for dictionaries (places, rite names …): the references (foreign keys)
+                        of the duplicates are moved to the record you keep, then the duplicates are deleted.</span></label>
+            </div>
+            <div class="imp-field">
+                <label for="dc-distance">Allowed differences besides case and spaces</label>
+                <select id="dc-distance">
+                    <option value="0">none - only letter case and spaces</option>
+                    <option value="1">1 character (typo)</option>
+                    <option value="2">up to 2 characters</option>
+                    <option value="3">up to 3 characters</option>
+                </select>
+                <label for="dc-minlen" style="margin-top:6px">Typos are looked for in values of at least</label>
+                <div><input type="number" id="dc-minlen" value="6" min="1" style="width:80px"> characters</div>
+                <span class="imp-hint">Short names that differ by one letter are often different things (“Typi P” / “Typi S”): check each group.</span>
+            </div>
+            <div class="imp-field">
+                <span class="imp-label">Also ignore</span>
+                <label class="imp-check"><input type="checkbox" id="dc-case" checked> <span>letter case</span></label>
+                <label class="imp-check"><input type="checkbox" id="dc-accents"> <span>accents (é = e)</span></label>
+                <label class="imp-check"><input type="checkbox" id="dc-punct"> <span>punctuation</span></label>
+            </div>
+        </div>
+        <div class="imp-actions">
+            <button class="imp-btn" id="dc-check">Find duplicates</button>
+            <span id="dc-check-status" class="imp-muted"></span>
+        </div>
+    </section>
+
+    <!-- 2. results -->
+    <section class="imp-card is-disabled" id="dc-results-card">
+        <h2><span class="imp-step">2</span> Groups found</h2>
+        <div id="dc-summary" class="imp-muted">Run a check first.</div>
+        <div id="dc-warnings"></div>
+        <div class="dc-toolbar imp-hidden" id="dc-toolbar">
+            <input type="search" id="dc-filter" placeholder="Filter groups" style="min-width:240px">
+            <button class="imp-btn small secondary" id="dc-select-all">Select all</button>
+            <button class="imp-btn small secondary" id="dc-select-none">Select none</button>
+            <span class="imp-muted" id="dc-selected-count"></span>
+        </div>
+        <div id="dc-groups"></div>
+    </section>
+
+    <!-- 3. repair -->
+    <section class="imp-card is-disabled" id="dc-apply-card">
+        <h2><span class="imp-step">3</span> Repair</h2>
+        <p class="imp-sub">Repairs the selected groups in one transaction: all or nothing. Changed rows are marked for
+            the next ETL sync; merged records are recorded as deleted. Needs a superuser account. Download the plan
+            first if you want a record of what was changed.</p>
+        <div class="imp-actions" style="margin-top:0">
+            <button class="imp-btn secondary" id="dc-download">Download the plan (JSON)</button>
+            <button class="imp-btn danger" id="dc-apply" disabled>Repair the selected groups</button>
+        </div>
+        <div id="dc-apply-result"></div>
+    </section>
+</div>

@@ -566,6 +566,8 @@ AI_ASSISTANT_MAX_ITERATIONS = int(text_env('AI_ASSISTANT_MAX_ITERATIONS', defaul
 # questions are stored under one service account (never able to log in), and at most
 # AI_ASSISTANT_ANONYMOUS_MAX_PER_HOUR of them are accepted per hour in total, because each
 # one costs CPU on the local model (or money with the OpenAI backend).
+# Overridden per instance by apply_instance_settings (registry `public_read`).
+PUBLIC_READ = False
 AI_ASSISTANT_ANONYMOUS_USERNAME = text_env('AI_ASSISTANT_ANONYMOUS_USERNAME', default='anonymous_assistant')
 AI_ASSISTANT_ANONYMOUS_MAX_PER_HOUR = int(text_env('AI_ASSISTANT_ANONYMOUS_MAX_PER_HOUR', default='30'))
 # Extra text for the assistant's system prompt about this instance's data (instance registry

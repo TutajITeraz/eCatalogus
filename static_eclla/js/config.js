@@ -64,7 +64,7 @@ window.SITE_CONFIG = (function () {
                 musicology: false,
                 decoration: false,
                 bibliography: false,
-                // Main Info showed: name, repository, repository city, dating, digitized.
+                // Main Info shows: name, repository, repository city, dating, digitized, form of an item.
                 // "CLLA no." lives in the CLLA tab, so the generic foreign-id row is hidden.
                 quickDecoration: false,
                 quickMusicNotation: false,
@@ -75,7 +75,8 @@ window.SITE_CONFIG = (function () {
                 placeOfOrigin: false,
                 provenance: false,
                 provenanceCountries: false,
-                formOfItem: false,
+                // Codex / fragment / palimpsest / lost item: used by eCLLA readers.
+                formOfItem: true,
                 decorated: false,
                 musicNotation: false,
             },

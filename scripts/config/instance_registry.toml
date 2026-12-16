@@ -71,6 +71,9 @@ database_user = "ecatalogus_user"
 # Public UI is hosted as static files by the Henry Bradshaw Society and calls
 # this API cross-origin. Kept here because install/deploy re-render settings_eclla.py.
 api_integration_origins = ["https://eclla.henrybradshawsociety.org"]
+# The catalogue is public: the filter autocompletes answer anonymous visitors
+# (otherwise e.g. the Name filter of the manuscripts page stays empty).
+public_read = true
 # Visitors may use the AI database assistant without an account (rate limited).
 assistant_anonymous = true
 # Added to the AI assistant's system prompt (indexerapp/ai_tools_common.py).

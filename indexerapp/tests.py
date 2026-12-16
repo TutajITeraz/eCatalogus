@@ -3521,3 +3521,164 @@ class ManuscriptDoiTests(TestCase):
 
 		tei = self.client.get('/manuscript_tei/', {'manuscript_uuid': str(ms.uuid)}).content.decode()
 		self.assertIn('<idno type="DOI">10.1234/pub</idno>', tei)
+
+
+class EcllaPublicFilterTests(TestCase):
+	"""Filters of the public eCLLA manuscripts page (anonymous visitors, utf8mb4_bin columns)."""
+
+	def setUp(self):
+		self.vercelli_place = Places.objects.create(city_today_local_language='Vercelli', repository_today_local_language='Biblioteca Capitolare')
+		self.verona_place = Places.objects.create(city_today_local_language='Verona', repository_today_local_language='Biblioteca Capitolare')
+		self.ms_a = Manuscripts.objects.create(name='Vercelli, Biblioteca Capitolare, CLV', display_as_main=True,
+			contemporary_repository_place_uuid=self.vercelli_place, form_of_an_item='C')
+		self.ms_b = Manuscripts.objects.create(name='Karlsruhe, Cod. Aug. perg. 253', display_as_main=True, form_of_an_item='F')
+		self.dating = TimeReference.objects.create(time_description='VII 2/2', century_from=7, century_to=7, year_from=651, year_to=700)
+		self.clla_a = Clla.objects.create(manuscript_uuid=self.ms_a, clla_no='1', liturgical_genre='Sacramentaria gallicana')
+		self.clla_b = Clla.objects.create(manuscript_uuid=self.ms_b, clla_no='204', liturgical_genre='Sacramentaria Gallicana',
+			provenance='France', dating_uuid=self.dating)
+
+	def _list(self, **params):
+		response = self.client.get(reverse('manuscripts-list'), {'format': 'datatables', 'length': 50, **params})
+		self.assertEqual(response.status_code, 200)
+		return {row['uuid'] for row in response.json()['data']}
+
+	@override_settings(PUBLIC_READ=True)
+	def test_name_autocomplete_answers_anonymous_visitors_on_a_public_instance(self):
+		response = self.client.get(reverse('manuscripts-autocomplete-main'), {'q': 'Vercelli'})
+		self.assertEqual([r['text'] for r in response.json()['results']], ['Vercelli, Biblioteca Capitolare, CLV'])
+
+	@override_settings(PUBLIC_READ=False)
+	def test_name_autocomplete_stays_closed_to_anonymous_visitors_elsewhere(self):
+		response = self.client.get(reverse('manuscripts-autocomplete-main'), {'q': 'Vercelli'})
+		self.assertEqual(response.json()['results'], [])
+
+	def test_clla_genre_filter_ignores_letter_case(self):
+		expected = {str(self.ms_a.uuid), str(self.ms_b.uuid)}
+		self.assertEqual(self._list(clla_liturgical_genre_select='Sacramentaria Gallicana'), expected)
+		self.assertEqual(self._list(clla_liturgical_genre_select='Sacramentaria gallicana'), expected)
+		self.assertEqual(self._list(clla_provenance_place_select='france'), {str(self.ms_b.uuid)})
+
+	def test_clla_genre_autocomplete_lists_one_entry_per_spelling(self):
+		response = self.client.get(reverse('clla-liturgical-genre-autocomplete'), {'q': 'gallicana'})
+		self.assertEqual(len(response.json()['results']), 1)
+
+	def test_repository_city_filter_and_autocomplete_ignore_letter_case(self):
+		self.assertEqual(self._list(contemporary_repository_place_city='vercelli'), {str(self.ms_a.uuid)})
+		response = self.client.get(reverse('ms-contemporary-repository-place-city-autocomplete'), {'q': 'verc'})
+		self.assertEqual([r['id'] for r in response.json()['results']], ['Vercelli'])
+
+	def test_form_of_an_item_filter(self):
+		self.assertEqual(self._list(form_of_an_item_select='F'), {str(self.ms_b.uuid)})
+
+	def test_clla_section_hides_internal_ids_but_keeps_the_dating(self):
+		response = self.client.get(reverse('clla_info'), {'manuscript_uuid': str(self.ms_b.uuid)})
+		entry = response.json()['data'][0]
+		for key in ('uuid', 'manuscript_uuid', 'dating_uuid', 'id', 'manuscript'):
+			self.assertNotIn(key, entry)
+		self.assertEqual(entry['dating'], 'VII 2/2')
+		self.assertEqual(entry['clla_no'], '204')
+
+
+class DataConsistencyTests(TestCase):
+	def setUp(self):
+		ms = Manuscripts.objects.create(name='Consistency manuscript', display_as_main=True)
+		self.ms = ms
+		for genre in ('Sacramentaria Gallicana', 'Sacramentaria Gallicana', 'Sacramentaria gallicana',
+				'Sacramentariy Gallicana', 'Sacramentaria Typi P', 'Sacramentaria Typi S'):
+			Clla.objects.create(manuscript_uuid=ms, liturgical_genre=genre)
+		self.user = get_user_model().objects.create_superuser(username='dc-admin', password='Secret123!pass')
+
+	def _groups(self, **kwargs):
+		from indexerapp import data_consistency as dc
+		result = dc.find_groups('Clla', ['liturgical_genre'], **kwargs)
+		return [sorted(v['value'] for v in g['variants']) for g in result['groups']]
+
+	def test_case_only_by_default(self):
+		self.assertEqual(self._groups(), [['Sacramentaria Gallicana', 'Sacramentaria gallicana']])
+
+	def test_typos_within_the_allowed_distance(self):
+		groups = self._groups(max_distance=1)
+		self.assertIn(['Sacramentaria Gallicana', 'Sacramentaria gallicana', 'Sacramentariy Gallicana'], groups)
+		self.assertIn(['Sacramentaria Typi P', 'Sacramentaria Typi S'], groups)
+		self.assertEqual(self._groups(max_distance=1, min_length=30), [['Sacramentaria Gallicana', 'Sacramentaria gallicana']])
+
+	def test_rewrite_values(self):
+		from indexerapp import data_consistency as dc
+		summary = dc.apply_groups('Clla', ['liturgical_genre'], 'values', [
+			{'keep': 'Sacramentaria Gallicana', 'variants': ['Sacramentaria gallicana', 'Sacramentariy Gallicana']}])
+		self.assertEqual(summary['rows_changed'], 2)
+		self.assertEqual(Clla.objects.filter(liturgical_genre='Sacramentaria Gallicana').count(), 4)
+		self.assertEqual(Clla.objects.filter(liturgical_genre='Sacramentaria Typi P').count(), 1)
+
+	def test_merge_records_moves_foreign_keys_and_records_the_delete(self):
+		from indexerapp import data_consistency as dc
+		keep = ScriptNames.objects.create(name='Caroline minuscule')
+		duplicate = ScriptNames.objects.create(name='caroline  minuscule')
+		self.ms.main_script_uuid = duplicate
+		self.ms.save()
+		result = dc.find_groups('ScriptNames', ['name'], mode='records')
+		self.assertEqual(len(result['groups']), 1)
+		summary = dc.apply_groups('ScriptNames', ['name'], 'records', [{'keep': keep.pk, 'merge': [duplicate.pk]}])
+		self.assertEqual(summary['records_deleted'], 1)
+		self.ms.refresh_from_db()
+		self.assertEqual(self.ms.main_script_uuid_id, keep.uuid)
+		self.assertFalse(ScriptNames.objects.filter(pk=duplicate.pk).exists())
+		self.assertTrue(DeletedRecord.objects.filter(object_uuid=duplicate.uuid).exists())
+
+	def test_merge_contributors_moves_many_to_many_links(self):
+		from indexerapp import data_consistency as dc
+		keep = Contributors.objects.create(first_name='Anna', last_name='Nowak')
+		duplicate = Contributors.objects.create(first_name='Anna', last_name='nowak')
+		content = Content.objects.create(manuscript_uuid=self.ms, sequence_in_ms=1)
+		content.authors.add(duplicate, keep)
+		dc.apply_groups('Contributors', ['last_name'], 'records', [{'keep': keep.pk, 'merge': [duplicate.pk]}])
+		self.assertEqual(list(content.authors.all()), [keep])
+
+	def test_view_requires_login_and_superuser_to_apply(self):
+		url = reverse('data_consistency')
+		self.assertEqual(self.client.get(url).status_code, 401)
+		editor = get_user_model().objects.create_user(username='dc-editor', password='Secret123!pass')
+		from django.contrib.auth.models import Permission
+		editor.user_permissions.add(Permission.objects.get(codename='change_manuscripts'))
+		self.client.force_login(editor)
+		self.assertEqual(self.client.get(url).status_code, 200)
+		check = self.client.post(url, data=json.dumps({'action': 'check', 'model': 'Clla', 'fields': ['liturgical_genre']}),
+			content_type='application/json')
+		self.assertEqual(check.json()['group_count'], 1)
+		apply_payload = {'action': 'apply', 'model': 'Clla', 'fields': ['liturgical_genre'], 'mode': 'values', 'confirm': True,
+			'groups': [{'keep': 'Sacramentaria Gallicana', 'variants': ['Sacramentaria gallicana']}]}
+		self.assertEqual(self.client.post(url, data=json.dumps(apply_payload), content_type='application/json').status_code, 403)
+		self.client.force_login(self.user)
+		response = self.client.post(url, data=json.dumps(apply_payload), content_type='application/json')
+		self.assertEqual(response.status_code, 200, response.content)
+		self.assertEqual(response.json()['summary']['rows_changed'], 1)
+
+	@override_settings(ETL_ALLOW_MAIN_EDITS=False)
+	def test_main_tables_are_not_repaired_outside_the_master(self):
+		keep = ScriptNames.objects.create(name='Uncial script')
+		duplicate = ScriptNames.objects.create(name='Uncial  script')
+		self.client.force_login(self.user)
+		response = self.client.post(reverse('data_consistency'), data=json.dumps({
+			'action': 'apply', 'model': 'ScriptNames', 'fields': ['name'], 'mode': 'records', 'confirm': True,
+			'groups': [{'keep': keep.pk, 'merge': [duplicate.pk]}]}), content_type='application/json')
+		self.assertEqual(response.status_code, 403)
+		self.assertTrue(ScriptNames.objects.filter(pk=duplicate.pk).exists())
+
+
+class FixRepositoryPlacesCommandTests(TestCase):
+	def test_moves_manuscripts_to_the_place_of_the_city_in_their_name(self):
+		verona = Places.objects.create(city_today_local_language='Verona', repository_today_local_language='Biblioteca Capitolare')
+		vercelli = Places.objects.create(city_today_local_language='Vercelli', repository_today_local_language='Biblioteca Capitolare')
+		wrong = Manuscripts.objects.create(name='Vercelli, Biblioteca Capitolare, CLV', contemporary_repository_place_uuid=verona)
+		right = Manuscripts.objects.create(name='Verona, Biblioteca Capitolare, XCI', contemporary_repository_place_uuid=verona)
+		odd = Manuscripts.objects.create(name='Bra, Archivio, 1', contemporary_repository_place_uuid=verona)
+		out = StringIO()
+		call_command('fix_repository_places', stdout=out)
+		wrong.refresh_from_db()
+		self.assertEqual(wrong.contemporary_repository_place_uuid_id, verona.uuid)  # plan only
+		call_command('fix_repository_places', '--apply', stdout=out)
+		for ms in (wrong, right, odd):
+			ms.refresh_from_db()
+		self.assertEqual(wrong.contemporary_repository_place_uuid_id, vercelli.uuid)
+		self.assertEqual(right.contemporary_repository_place_uuid_id, verona.uuid)
+		self.assertEqual(odd.contemporary_repository_place_uuid_id, verona.uuid)  # repository differs: left alone

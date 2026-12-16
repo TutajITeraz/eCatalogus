@@ -247,6 +247,12 @@ def apply_instance_settings(settings_globals, *, instance_slug, defaults=None):
             os.getenv('AI_ASSISTANT_ANONYMOUS', '1' if resolved_defaults.get('assistant_anonymous') else '0'),
         ),
         'AI_ASSISTANT_PROMPT_NOTES': resolved_defaults.get('assistant_prompt_notes', ''),
+        # Public catalogue (registry `public_read = true`, env PUBLIC_READ=1): the read-only
+        # filter autocompletes of the manuscripts page answer anonymous visitors too.
+        'PUBLIC_READ': bool_env(
+            f'{env_prefix}_PUBLIC_READ',
+            os.getenv('PUBLIC_READ', '1' if resolved_defaults.get('public_read') else '0'),
+        ),
         'PROJECT_ID': resolved_defaults.get('project_id', 0),
         'FOREIGN_ID_NAME': resolved_defaults.get('foreign_id_name', 'foreign id'),
         # Needed when the UI is served from another origin (SameSite=None cookies are only
